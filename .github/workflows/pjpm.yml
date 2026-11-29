@@ -3,6 +3,10 @@ on:
   push:
     paths:
       - "pjpm.py"
+      - "src/payjar/package_manager.rs"
+      - "src/payjar/mod.rs"
+      - "tests/pjpm_autosync.rs"
+      - "tests/pjpm_registry_fixture.py"
       - "pjpm"
       - "tests/test_pjpm.py"
       - "scripts/release_gate.py"
@@ -13,6 +17,10 @@ on:
   pull_request:
     paths:
       - "pjpm.py"
+      - "src/payjar/package_manager.rs"
+      - "src/payjar/mod.rs"
+      - "tests/pjpm_autosync.rs"
+      - "tests/pjpm_registry_fixture.py"
       - "pjpm"
       - "tests/test_pjpm.py"
       - "scripts/release_gate.py"
@@ -36,3 +44,18 @@ jobs:
       - run: python pjpm.py --help
       - run: python pjpm.py status --help
       - run: python pjpm.py create --help
+
+  native-autosync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install native GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-x11-dev
+      - run: cargo test --test pjpm_autosync -- --nocapture

@@ -5,80 +5,71 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const BUNDLED_PJPM: &str = include_str!("../../pjpm.py");
+
+fn is_project(root: &Path) -> bool {
+    root.join("pjpackage.toml").is_file() || root.join("package.toml").is_file()
+        || root.join("config.toml").is_file()
+}
+
 pub fn project_root_for_script(script_path: &Path) -> PathBuf {
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(parent) = script_path.parent() {
-        let candidate = if parent.is_absolute() { parent.to_path_buf() } else { cwd.join(parent) };
-        if candidate.join("config.toml").is_file() {
-            return candidate;
-        }
-    }
-    cwd
+    let absolute = if script_path.is_absolute() { script_path.to_path_buf() } else { cwd.join(script_path) };
+    let absolute = absolute.canonicalize().unwrap_or(absolute);
+    absolute.parent().and_then(|parent| parent.ancestors().find(|candidate| is_project(candidate)))
+        .map(Path::to_path_buf).unwrap_or(cwd)
 }
 
 fn has_declared_config_dependencies(project_root: &Path) -> Result<bool, String> {
+    // PJPM parses the full manifest, including inline/dotted TOML tables.
+    // Avoid starting Python for standalone files and unrelated runtime config.
+    if project_root.join("pjpackage.toml").is_file() { return Ok(true); }
     let config = project_root.join("config.toml");
-    if !config.exists() {
-        return Ok(false);
-    }
+    if !config.exists() { return Ok(false); }
     let text = fs::read_to_string(&config)
-        .map_err(|err| format!("Cannot read {}: {}", config.display(), err))?;
-    // tomllib in pjpm is the authoritative parser. This cheap check avoids
-    // requiring Python for unrelated runtime config files.
-    Ok(text.lines().any(|line| line.trim() == "[dependencies]"))
+        .map_err(|err| format!("Cannot read {}: {err}", config.display()))?;
+    Ok(text.lines().any(|line| {
+        let line = line.trim_start();
+        !line.starts_with('#') && line.contains("dependencies")
+    }))
 }
 
-fn find_pjpm_script(project_root: &Path) -> Option<PathBuf> {
-    if let Some(override_path) = env::var_os("PAYJAR_PJPM") {
-        return Some(PathBuf::from(override_path));
-    }
-    let candidate = project_root.join("pjpm.py");
-    if candidate.is_file() {
-        return Some(candidate);
-    }
-    if let Ok(cwd) = env::current_dir() {
-        let candidate = cwd.join("pjpm.py");
-        if candidate.is_file() {
-            return Some(candidate);
+fn sync_with(project_root: &Path, python: &std::ffi::OsStr, override_path: Option<&Path>) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut command = Command::new(python);
+    command.arg("-I").current_dir(project_root);
+    if let Some(script) = override_path {
+        if !script.is_absolute() || !script.is_file() {
+            return Err("PAYJAR_PJPM must point to an absolute, trusted pjpm.py file".into());
         }
+        let status = command.arg(script).arg("sync").status()
+            .map_err(|error| format!("Unable to run PJPM: {error}"))?;
+        if status.success() { return Ok(()); }
+        return Err(format!("pjpm sync failed in {} (exit code {:?})", project_root.display(), status.code()));
     }
-    if let Ok(binary) = env::current_exe() {
-        for ancestor in binary.ancestors().skip(1) {
-            let candidate = ancestor.join("pjpm.py");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
+    // Embed the matching client rather than running arbitrary project scripts.
+    // stdin avoids platform command-line length limits; isolated Python mode
+    // ignores PYTHONPATH and the project directory during module imports.
+    let mut child = command.arg("-").arg("sync").stdin(Stdio::piped()).spawn()
+        .map_err(|error| format!("Unable to run bundled PJPM: {error}. Install Python 3.11+ or set PAYJAR_PYTHON."))?;
+    let write = child.stdin.take().ok_or("PJPM stdin unavailable")
+        .and_then(|mut input| input.write_all(BUNDLED_PJPM.as_bytes()).map_err(|_| "Could not send bundled PJPM client"));
+    let status = child.wait().map_err(|error| format!("Unable to wait for PJPM: {error}"))?;
+    write.map_err(str::to_owned)?;
+    if status.success() { Ok(()) } else {
+        Err(format!("pjpm sync failed in {} (exit code {:?})", project_root.display(), status.code()))
     }
-    None
 }
 
-/// Called before loading imports, only for projects declaring config dependencies.
-/// `pjpm sync` makes no network requests when the lock and local sources match.
+/// Synchronize explicitly declared project dependencies before native execution.
+/// This never runs package build scripts. A complete lock/cache stays offline.
 pub fn sync_config_dependencies(project_root: &Path) -> Result<(), String> {
-    if !has_declared_config_dependencies(project_root)? {
-        return Ok(());
-    }
-    let script = find_pjpm_script(project_root);
-    let mut cmd = if let Some(ref script) = script {
-        let python = env::var_os("PAYJAR_PYTHON")
-            .unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
-        let mut command = Command::new(python);
-        command.arg(script);
-        command
-    } else {
-        Command::new("pjpm")
-    };
-    let result = cmd.arg("sync").current_dir(project_root).status().map_err(|err| {
-        format!("Unable to run pjpm for {}: {}. Install Python 3.11+ and make pjpm available; or set PAYJAR_PJPM to pjpm.py.",
-                project_root.display(), err)
-    })?;
-    if result.success() {
-        Ok(())
-    } else {
-        Err(format!("pjpm sync failed in {} (exit code {:?}); cannot resolve declared dependencies",
-                    project_root.display(), result.code()))
-    }
+    if !has_declared_config_dependencies(project_root)? { return Ok(()); }
+    let python = env::var_os("PAYJAR_PYTHON")
+        .unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
+    let override_path = env::var_os("PAYJAR_PJPM").map(PathBuf::from);
+    sync_with(project_root, &python, override_path.as_deref())
 }
 
 fn safe_lock_version(version: &str) -> bool {
@@ -88,6 +79,9 @@ fn safe_lock_version(version: &str) -> bool {
 }
 
 pub fn package_init_path(project_root: &Path, name: &str) -> Result<PathBuf, String> {
+    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+        return Err("invalid package name".into());
+    }
     // Explicit local package sources win over anything from the package manager.
     let local = project_root.join(name).join("init.pj");
     if local.is_file() {
@@ -169,18 +163,30 @@ mod tests {
         let project = dir.path().join("other-project");
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("config.toml"), "[dependencies]\nGeometry = \"1.0.1\"").unwrap();
-        assert_eq!(project_root_for_script(&project.join("main.pj")), project);
+        assert_eq!(project_root_for_script(&project.join("main.pj")), project.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn finds_manifest_above_nested_source() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("src/nested")).unwrap();
+        fs::write(root.join("pjpackage.toml"), "[dependencies]\nDemo = \"1.0.0\"\n").unwrap();
+        let script = root.join("src/nested/main.pj");
+        fs::write(&script, "").unwrap();
+        assert_eq!(project_root_for_script(&script), root.canonicalize().unwrap());
+        assert!(has_declared_config_dependencies(root).unwrap());
     }
 
     #[test]
     #[cfg(not(windows))]
-    fn runs_project_pjpm_sync_when_dependencies_declared() {
+    fn bundled_sync_ignores_project_pjpm_script() {
         let dir = tempdir().unwrap();
-        fs::write(dir.path().join("config.toml"), "[dependencies]\nGeometry = \"1.0.1\"").unwrap();
-        fs::write(dir.path().join("pjpm.py"), 
-                  "import pathlib, sys\nassert sys.argv[1] == 'sync'\npathlib.Path('did-sync').write_text('yes')\n").unwrap();
-        sync_config_dependencies(dir.path()).unwrap();
-        assert_eq!(fs::read_to_string(dir.path().join("did-sync")).unwrap(), "yes");
+        fs::write(dir.path().join("config.toml"), "[dependencies]\nDemo = \"1.0.0\"\n").unwrap();
+        fs::create_dir(dir.path().join("Demo")).unwrap();
+        fs::write(dir.path().join("Demo/init.pj"), "package Demo;").unwrap();
+        fs::write(dir.path().join("pjpm.py"), "raise RuntimeError('untrusted project script')\n").unwrap();
+        sync_with(dir.path(), std::ffi::OsStr::new("python3"), None).unwrap();
     }
 
     #[test]

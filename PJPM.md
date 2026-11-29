@@ -28,7 +28,7 @@ Or run directly with `python3 pjpm.py`. To make it available globally, copy `pjp
 - `pjpm doctor` — show available language toolchains.
 - `pjpm pack` — create a source archive and print its SHA-256 digest.
 
-## Automatic dependencies from `config.toml`
+## Automatic dependencies from your project
 
 Payjar now supports automatic installation of declared registry dependencies **before running a .pj program**. Add this section to your project's `config.toml`:
 
@@ -40,15 +40,15 @@ Geometry = "1.0.1"
 # Future v2 packages may use constraints such as ^1.2.0
 ```
 
-Run `Payjar main.pj` as usual. The interpreter runs `pjpm sync` in the project directory when the config contains a `[dependencies]` table. It prefers a local `./Geometry/init.pj` if present, otherwise installs the requested version under `.pjpm/packages/Geometry/1.0.1/`. When the lockfile and installed files match the declarations, `pjpm sync` skips network access. The package's exact version/source commit is recorded in `pjpm.lock`; commit the lockfile for reproducible projects, but not the downloaded `.pjpm/` directory.
+Run `Payjar main.pj` as usual. The interpreter runs `pjpm sync` in the project directory when the project declares dependencies in `pjpackage.toml` or `config.toml`. It prefers a local `./Geometry/init.pj` if present, otherwise installs the requested version under `.pjpm/packages/Geometry/1.0.1/`. When the lockfile and installed files match the declarations, `pjpm sync` skips network access. The package's exact version/source commit is recorded in `pjpm.lock`; commit the lockfile for reproducible projects, but not the downloaded `.pjpm/` directory.
 
-Payjar first checks for `config.toml` alongside the script, then falls back to the current working directory. This lets you invoke a project's script from another folder without mixing its dependencies with the compiler's configuration. You can install without running code via `python3 /path/to/pjpm.py install` or `python3 /path/to/pjpm.py sync` from the project directory. For standalone binaries, place `pjpm` on PATH or set `PAYJAR_PJPM=/absolute/path/to/pjpm.py`. Python 3.11+ is required.
+Payjar finds the nearest ancestor directory containing `pjpackage.toml`, `package.toml`, or `config.toml`, then falls back to the current working directory. This lets you invoke a project's script from another folder without mixing its dependencies with the compiler's configuration. You can install without running code via `python3 /path/to/pjpm.py install` or `python3 /path/to/pjpm.py sync` from the project directory. The native executable embeds the matching PJPM client. Python 3.11+ is required; a separate PJPM installation is not. An explicit trusted absolute `PAYJAR_PJPM` override or `PAYJAR_PYTHON` interpreter override is supported. Project-local scripts are not automatically launched.
 
 **Geometry note:** The original immutable `Geometry@1.0` package has malformed Payjar source. The companion [Geometry 1.0.1 registry PR](https://github.com/Femn0X/Payjar-Packages/pull/3) supplies an importable release without changing 1.0. Merge that registry PR before trying the example above.
 
 **Import behavior:** Only Payjar packages containing a valid `init.pj` can be imported directly. A Python, Rust, JavaScript, or other-language package can be downloaded and managed, but must expose a separately supported runtime bridge to be callable from Payjar; installing a package does **not** automatically transpile it.
 
-**Safety:** Automatic installation only applies to packages explicitly declared in `config.toml`. Downloading/installing is non-executing; builds or custom package commands are not run automatically. Running imported Payjar source executes that code, so only use registries and packages you trust.
+**Safety:** Automatic installation only applies to declared project dependencies and their transitive dependencies; importing an undeclared package does not download it. Downloading/installing is non-executing; builds or custom package commands are not run automatically. Running imported Payjar source executes that code, so only use registries and packages you trust.
 
 ## Adding dependencies to a project
 
@@ -128,3 +128,7 @@ Run the unit tests with `python -m unittest discover -s tests -v`.
 ### Dependency lifecycle
 
 Adding/removing dependencies preserves unrelated pinned versions and archive digests when compatible, merges config.toml constraints, and resolves the remaining dependency graph before modifying metadata. Removing a direct requirement no longer deletes its cached package or removes a still-required transitive dependency. Cache cleanup is a separate future operation. Manifest edits are confined to a regular [dependencies] table and validated by re-parsing TOML; unsupported inline/dotted/multiline layouts fail without rewriting. Metadata files are replaced individually using temporary files, and a lock write failure restores the manifest. This is not a cross-file crash-atomic transaction or a concurrent-writer lock. Source cache changes from a failed install may remain but the manifest and lock stay unchanged. Add/remove may use the registry; offline status never does.
+
+### Zero-command dependency setup
+
+Declare dependencies once in the project manifest or config. Run the program normally with `import Package;`. Native Payjar automatically synchronizes the lock/cache before executing source, including nested project entry points, and follows imports inside installed Payjar packages. A complete matching cache avoids network access. No build scripts run automatically. The restricted SDKs retain host-supplied workspaces; this native CLI behavior does not grant filesystem or network access to embedded guests.

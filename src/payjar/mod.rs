@@ -1122,11 +1122,20 @@ fn load_builtin_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debu
 
 #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) {
+    load_folder_package_recursive(env, pkg_name, alias, debug, &mut Vec::new());
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+fn load_folder_package_recursive(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool, stack: &mut Vec<String>) {
     if load_builtin_package(env, pkg_name, alias, debug) { return; }
 
     // Package names must be plain identifiers: no path traversal.
     if pkg_name.is_empty() || !pkg_name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
         pj_eprintln!("Import Error: invalid package name '{}'", pkg_name); process::exit(1);
+    }
+    if stack.len() >= 64 || stack.iter().any(|name| name == pkg_name) {
+        pj_eprintln!("Import Error: circular import or depth limit: {} -> {}", stack.join(" -> "), pkg_name);
+        process::exit(1);
     }
     let init_path = package_manager::package_init_path(&env.package_root, pkg_name)
         .unwrap_or_else(|msg| { pj_eprintln!("Import Error: {}", msg); process::exit(1); })
@@ -1147,8 +1156,13 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
         }
     }
     if debug { pj_println!("[import] Loading package '{}' from '{}'", pkg_name, init_path); }
-    let mut parser = Parser::new(tokens);
-    let pkg_ast = parser.parse_package_file();
+    let dependencies = collect_imports(&tokens);
+    let pkg_ast = Parser::new(tokens).parse_workspace_library();
+    stack.push(pkg_name.to_owned());
+    for (name, alias) in dependencies {
+        load_folder_package_recursive(env, &name, alias.as_deref(), debug, stack);
+    }
+    stack.pop();
 
     match alias {
         None => {
@@ -1202,6 +1216,7 @@ pub fn interpret_file(path: &str, debug: bool) {
         pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
+    let prog = Parser::new(tokens).parse_program();
     let mut env = Env::new();
     env.package_root = package_manager::project_root_for_script(std::path::Path::new(path));
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
@@ -1211,8 +1226,6 @@ pub fn interpret_file(path: &str, debug: bool) {
     for (pkg_name, alias) in &imports {
         load_folder_package(&mut env, pkg_name, alias.as_deref(), debug);
     }
-    let mut parser = Parser::new(tokens);
-    let prog = parser.parse_program();
     if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
         pj_eprintln!("{}", msg);
