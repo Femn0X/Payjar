@@ -1,0 +1,41 @@
+# Payjar SDK release readiness
+
+This draft branch is **not approved for merge or publication**. Build/test success
+is necessary but not sufficient. The current SDKs are for trusted code; they do
+not constitute a general security sandbox.
+
+## Before merge
+
+- All required CI jobs succeed on the exact final PR commit, including the native
+  CLI, all five assembly targets, three-platform Rust/Python SDK tests, C client,
+  WASI execution, Node/browser WASM execution, TypeScript consumer, package
+  manager and production IDE tests.
+- Review Perch findings individually. Fix reproducible defects and record
+  dispositions for any compatibility requirements or false positives. Do not
+  disable scanning or mark an unreviewed warning as resolved.
+- Review the FFI caller contract, host callback privileges, native CLI shell,
+  environment mutation and networking, and residual resource exhaustion risk.
+- Document supported platforms and package adapters accurately; no automatic
+  foreign-language import support or untrusted guest isolation is claimed.
+- Review and approve the complete PR diff.
+
+## Before release
+
+- Merge only after approval. Re-run each required workflow on the exact main
+  commit. Use workflow dispatch on main for path-filtered workflows if needed.
+- Ensure the Perch check from perchcode-bot is successful on that commit.
+- Review version consistency, license and SDK package metadata. Build and verify
+  fresh artifacts, checksums and installation instructions; native Python wheels,
+  Rust crate publication, npm publication and mobile/Tauri builds remain separate.
+- Protect the GitHub Actions `release` environment with required reviewers in
+  repository settings (the workflow cannot itself configure those reviewers).
+- Create a version tag matching Cargo.toml only after the above checks.
+- Tags no longer automatically publish. To create a native CLI draft release,
+  explicitly dispatch Build Payjar on the version tag with publish_release=true.
+  The workflow checks main ancestry, tag/version and all required successful
+  main CI runs plus Perch on the exact commit before invoking the release action.
+  The resulting release is a draft and still requires manual review/publication.
+- SDK distribution artifacts remain CI artifacts; no registry upload is enabled.
+
+If a required check is missing, pending or failed, the gate blocks the release.
+No release tags, GitHub Releases or registry packages were created by this PR.

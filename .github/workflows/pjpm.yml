@@ -5,13 +5,20 @@ on:
       - "pjpm.py"
       - "pjpm"
       - "tests/test_pjpm.py"
+      - "scripts/release_gate.py"
+      - "tests/test_release_gate.py"
       - ".github/workflows/pjpm.yml"
   pull_request:
     paths:
       - "pjpm.py"
       - "pjpm"
       - "tests/test_pjpm.py"
+      - "scripts/release_gate.py"
+      - "tests/test_release_gate.py"
       - ".github/workflows/pjpm.yml"
+  workflow_dispatch: {}
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
