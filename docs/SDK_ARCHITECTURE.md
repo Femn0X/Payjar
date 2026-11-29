@@ -95,3 +95,7 @@ The headless SDK is now used by a standalone WASI Preview 1 runner at [bindings/
 ## Native C ABI
 
 The C adapter at [bindings/c](../bindings/c/README.md) exposes opaque, thread-affine engines and independently owned result handles. ABI version 1 uses explicit length-delimited UTF-8, numeric error categories and a separate guest exit code. The adapter catches Rust unwinds at the boundary, checks null inputs and UTF-8, and never requires the foreign allocator to free Rust data. Invalid or dangling foreign pointers remain a caller contract; allocation failure and hard traps are not recoverable. A real compiled C client is included in CI. The Python wrapper will use this ABI without a second interpreter.
+
+## Python SDK
+
+The Python package in [bindings/python](../bindings/python/README.md) calls the actual C library through ctypes. It provides typed output, structured exceptions, file execution selected by the host, persistent state, explicit reset/configuration and thread-affine context management. The integration workflow builds the native library on Linux, macOS and Windows and executes the Python suite on each. Native wheel bundling and publication remain pending. The WASI adapter's first CI execution under Wasmtime passed at 7b5a30c.

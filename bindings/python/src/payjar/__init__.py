@@ -1,0 +1,181 @@
+"""Restricted Payjar interpreter through the native ABI v1."""
+from __future__ import annotations
+
+import ctypes as _ct
+import os as _os
+import pathlib as _path
+import threading as _threading
+from dataclasses import dataclass
+from enum import IntEnum
+
+__all__ = ["Payjar", "PayjarError", "ErrorKind", "ExecutionResult"]
+
+
+class ErrorKind(IntEnum):
+    OK = 0
+    LEX = 1
+    PARSE = 2
+    RUNTIME = 3
+    UNSUPPORTED = 4
+    EXIT_REQUESTED = 5
+    IO = 6
+    INTERNAL = 7
+    INVALID_ARGUMENT = 8
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    stdout: str
+    stderr: str
+
+
+class PayjarError(Exception):
+    def __init__(self, kind: ErrorKind, message: str,
+                 output: ExecutionResult, exit_code: int | None = None):
+        super().__init__(message)
+        self.kind = kind
+        self.output = output
+        self.exit_code = exit_code
+
+
+class _Bytes(_ct.Structure):
+    _fields_ = [("data", _ct.c_void_p), ("len", _ct.c_size_t)]
+
+    def decode(self) -> str:
+        return _ct.string_at(self.data, self.len).decode("utf-8") if self.len else ""
+
+
+def _load_library(path: str | _os.PathLike[str] | None):
+    path = path if path is not None else _os.environ.get("PAYJAR_LIBRARY")
+    if path is None:
+        raise ValueError("pass library= or set PAYJAR_LIBRARY to the built native library")
+    lib = _ct.CDLL(str(_path.Path(path).expanduser().resolve(strict=True)))
+    ptr = _ct.c_void_p
+    size = _ct.c_size_t
+    u8 = _ct.c_uint8
+    i32 = _ct.c_int32
+    signatures = {
+        "pj_abi_version": ([], _ct.c_uint32),
+        "pj_version": ([], _Bytes),
+        "pj_engine_new": ([], ptr),
+        "pj_engine_free": ([ptr], None),
+        "pj_engine_reset": ([ptr], i32),
+        "pj_engine_configure": ([ptr, u8, ptr, size], i32),
+        "pj_run": ([ptr, ptr, size, u8], ptr),
+        "pj_result_kind": ([ptr], i32),
+        "pj_result_exit_code": ([ptr], i32),
+        "pj_result_stdout": ([ptr], _Bytes),
+        "pj_result_stderr": ([ptr], _Bytes),
+        "pj_result_message": ([ptr], _Bytes),
+        "pj_result_free": ([ptr], None),
+    }
+    # Check compatibility before invoking the remaining ABI.
+    lib.pj_abi_version.argtypes = []
+    lib.pj_abi_version.restype = _ct.c_uint32
+    if lib.pj_abi_version() != 1:
+        raise RuntimeError("unsupported Payjar native ABI; expected version 1")
+    for name, (args, returns) in signatures.items():
+        fn = getattr(lib, name)
+        fn.argtypes = args
+        fn.restype = returns
+    return lib
+
+
+def _buffer(text: str):
+    data = text.encode("utf-8")
+    # Keep a non-null allocation even for an explicitly empty input string.
+    return _ct.create_string_buffer(data), len(data)
+
+
+class Payjar:
+    """Persistent, thread-affine engine. Use with a context manager or close()."""
+
+    def __init__(self, *, library: str | _os.PathLike[str] | None = None,
+                 debug: bool = False, input: str | None = None):
+        self._lib = _load_library(library)
+        self._thread = _threading.current_thread()
+        self._handle = self._lib.pj_engine_new()
+        if not self._handle:
+            raise RuntimeError("could not create Payjar engine")
+        try:
+            self.configure(debug=debug, input=input)
+        except BaseException:
+            self.close()
+            raise
+
+    def _check(self):
+        if _threading.current_thread() is not self._thread:
+            raise RuntimeError("Payjar engines must be used on their creating thread")
+        if not self._handle:
+            raise RuntimeError("Payjar engine is closed")
+
+    @property
+    def version(self) -> str:
+        self._check()
+        return self._lib.pj_version().decode()
+
+    def configure(self, *, debug: bool = False, input: str | None = None) -> None:
+        """Replace configuration without resetting interpreter state."""
+        self._check()
+        buf, size = (None, 0) if input is None else _buffer(input)
+        status = self._lib.pj_engine_configure(self._handle, debug, buf, size)
+        if status != ErrorKind.OK:
+            raise PayjarError(ErrorKind(status), "configuration failed", ExecutionResult("", ""))
+
+    def reset(self) -> None:
+        self._check()
+        status = self._lib.pj_engine_reset(self._handle)
+        if status != ErrorKind.OK:
+            raise PayjarError(ErrorKind(status), "reset failed", ExecutionResult("", ""))
+
+    def _run(self, source: str, statements: bool) -> ExecutionResult:
+        self._check()
+        buf, size = _buffer(source)
+        handle = self._lib.pj_run(self._handle, buf, size, statements)
+        if not handle:
+            raise RuntimeError("native execution returned no result")
+        try:
+            kind = ErrorKind(self._lib.pj_result_kind(handle))
+            output = ExecutionResult(self._lib.pj_result_stdout(handle).decode(),
+                                     self._lib.pj_result_stderr(handle).decode())
+            if kind != ErrorKind.OK:
+                code = self._lib.pj_result_exit_code(handle) if kind == ErrorKind.EXIT_REQUESTED else None
+                raise PayjarError(kind, self._lib.pj_result_message(handle).decode(), output, code)
+            return output
+        finally:
+            self._lib.pj_result_free(handle)
+
+    def run(self, source: str) -> ExecutionResult:
+        return self._run(source, False)
+
+    def run_statements(self, source: str) -> ExecutionResult:
+        return self._run(source, True)
+
+    def run_file(self, path: str | _os.PathLike[str]) -> ExecutionResult:
+        self._check()
+        # The Python host selects the file. Guest file operations remain denied.
+        try:
+            source = _path.Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise PayjarError(ErrorKind.IO, str(error), ExecutionResult("", "")) from error
+        return self.run(source)
+
+    def close(self) -> None:
+        if _threading.current_thread() is not self._thread:
+            raise RuntimeError("close the engine on its creating thread")
+        if self._handle:
+            self._lib.pj_engine_free(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> Payjar:
+        self._check()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def __del__(self):
+        # Never destroy the non-Send Rust engine from a different thread.
+        # Explicit close/context management is required for deterministic cleanup.
+        if getattr(self, "_handle", None) and _threading.current_thread() is self._thread:
+            self.close()

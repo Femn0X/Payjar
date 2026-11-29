@@ -1,0 +1,81 @@
+import pathlib
+import tempfile
+import threading
+import unittest
+
+from payjar import Payjar, PayjarError, ErrorKind
+
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+
+class SdkTests(unittest.TestCase):
+    def test_file_and_version(self):
+        with Payjar() as engine:
+            self.assertTrue(engine.version)
+            self.assertEqual(engine.run_file(ROOT / "examples/hello.pj").stdout,
+                             "Hello, Payjar!\nWelcome to the Payjar IDE\n")
+            with tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(PayjarError) as caught:
+                    engine.run_file(pathlib.Path(directory) / "missing.pj")
+                self.assertEqual(caught.exception.kind, ErrorKind.IO)
+
+    def test_state_and_isolation(self):
+        with Payjar() as a, Payjar() as b:
+            a.run_statements("let x:Int = 40;")
+            b.run_statements("let x:Int = 7;")
+            self.assertEqual(a.run_statements("x = x + 2; println(x);").stdout, "42\n")
+            self.assertEqual(b.run_statements("println(x);").stdout, "7\n")
+            a.reset()
+            self.assertEqual(a.run_statements("let x:Int = 3; println(x);").stdout, "3\n")
+
+    def test_errors_and_recovery(self):
+        with Payjar() as engine:
+            for source, kind in [
+                ("#", ErrorKind.LEX), ("}", ErrorKind.PARSE),
+                ("println(1); sqrt(-1);", ErrorKind.RUNTIME),
+                ('readFile("missing");', ErrorKind.UNSUPPORTED),
+                ("exit(7);", ErrorKind.EXIT_REQUESTED),
+            ]:
+                with self.assertRaises(PayjarError) as caught:
+                    engine.run_statements(source)
+                self.assertEqual(caught.exception.kind, kind)
+                if kind == ErrorKind.RUNTIME:
+                    self.assertEqual(caught.exception.output.stdout, "1\n")
+                if kind == ErrorKind.EXIT_REQUESTED:
+                    self.assertEqual(caught.exception.exit_code, 7)
+            self.assertEqual(engine.run_statements(
+                'try { throw "boom"; } except (e) { println(e); }').stdout, "boom\n")
+            self.assertEqual(engine.run_statements("println(42);").stdout, "42\n")
+
+    def test_input_unicode_and_lifetime(self):
+        with Payjar(input="Grüße\n") as engine:
+            result = engine.run_statements('println(readln("input: "));')
+            self.assertEqual(result.stdout, "input: Grüße\n")
+            engine.configure(input="")
+            self.assertEqual(engine.run_statements('println(readln("input: "));').stdout, "input: \n")
+            engine.configure()
+            with self.assertRaises(PayjarError) as caught:
+                engine.run_statements('readln("");')
+            self.assertEqual(caught.exception.kind, ErrorKind.UNSUPPORTED)
+        self.assertEqual(result.stdout, "input: Grüße\n")
+        with self.assertRaises(RuntimeError):
+            engine.run_statements("println(1);")
+        engine.close()
+
+    def test_thread_affinity(self):
+        with Payjar() as engine:
+            errors = []
+            def worker():
+                try:
+                    engine.run_statements("println(1);")
+                except RuntimeError as error:
+                    errors.append(error)
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(engine.run_statements("println(2);").stdout, "2\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
