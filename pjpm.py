@@ -17,7 +17,11 @@ def http(url, binary=False, missing_ok=False):
     req = urllib.request.Request(url, headers={"User-Agent":"pjpm/0.3", "Accept":"application/vnd.github+json"})
     try:
         with urllib.request.urlopen(req, timeout=30) as res:
-            return res.read() if binary else res.read().decode("utf-8")
+            limit = 128 * 1024 * 1024 if binary else 8 * 1024 * 1024
+            data = res.read(limit + 1)
+            if len(data) > limit:
+                raise PjpmError("registry response exceeds size limit")
+            return data if binary else data.decode("utf-8")
     except urllib.error.HTTPError as e:
         if missing_ok and e.code == 404:
             return None
@@ -299,8 +303,11 @@ def packages_ready(requirements):
             version = safe_version(item["version"])
         except (KeyError, PjpmError, TypeError):
             return False
-        source_file = Path(".pjpm/packages") / name / version / ".pjpm-source.json"
-        if not source_file.is_file():
+        try:
+            source_file = checked_cache_directory(name, version) / ".pjpm-source.json"
+        except PjpmError:
+            return False
+        if source_file.is_symlink() or not source_file.is_file():
             return False
         try:
             if json.loads(source_file.read_text(encoding="utf-8")) != item:
@@ -327,10 +334,36 @@ def add_dependency(name, constraint):
 def project_root():
     return Path.cwd()
 
+def checked_cache_directory(name, version):
+    """Reject pre-existing symlinks/junctions anywhere in the cache path."""
+    root = Path(".pjpm")
+    dest = root / "packages" / name / version
+    for folder in (root, root / "packages", dest.parent, dest):
+        if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()):
+            raise PjpmError(f"unsafe installation directory: {folder}")
+        if folder.exists() and not folder.is_dir():
+            raise PjpmError(f"invalid installation directory: {folder}")
+    return dest
+
+
+def checked_archive_parts(filename):
+    """Use portable paths, rejecting ambiguous Windows and POSIX spellings."""
+    raw = filename.rstrip("/")
+    parts = raw.split("/")
+    reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+    if any(not part or part in (".", "..") or part[-1] in ". "
+           or part.split(".")[0].upper() in reserved
+           or any(c in '\\\\:<>"|?*' or ord(c) < 32 or ord(c) == 127 for c in part)
+           for part in parts):
+        raise PjpmError("registry archive contains an unsafe path")
+    return parts
+
+
 def install_package(meta, expected_sha256=None):
     name = safe_name(meta["name"])
     version = safe_version(meta["version"])
     path = safe_registry_path(meta.get("path", name))
+    dest = checked_cache_directory(name, version)
     commit = meta.get("commit")
     if commit is not None and not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise PjpmError(f"{name}: expected an immutable commit SHA")
@@ -342,10 +375,9 @@ def install_package(meta, expected_sha256=None):
         raise PjpmError(f"integrity mismatch for {name}@{version}: source archive digest differs from lockfile")
     record = {"name": name, "version": version, "registry": REGISTRY,
               "commit": commit, "path": path, "sha256": digest}
-    dest = Path(".pjpm/packages") / name / version
     marker = dest / ".pjpm-source.json"
-    if dest.is_symlink():
-        raise PjpmError(f"unsafe installation directory: {dest}")
+    if marker.is_symlink():
+        raise PjpmError(f"unsafe installation marker: {marker}")
     if dest.exists() and marker.is_file():
         try:
             current = json.loads(marker.read_text(encoding="utf-8"))
@@ -367,14 +399,14 @@ def install_package(meta, expected_sha256=None):
             if len(entries) > 20000 or sum(item.file_size for item in entries) > 512 * 1024 * 1024:
                 raise PjpmError("registry archive exceeds safety limits")
             for item in entries:
-                parts = PurePosixPath(item.filename).parts
-                if item.filename.startswith("/") or ".." in parts:
-                    raise PjpmError("registry archive contains an unsafe path")
-                if len(parts) > len(source_parts) and parts[1:1+len(source_parts)] == source_parts:
+                parts = checked_archive_parts(item.filename)
+                if (item.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise PjpmError("registry archive contains a symbolic link")
+                if prefix is None and len(parts) > len(source_parts) and tuple(parts[1:1+len(source_parts)]) == source_parts:
                     prefix = "/".join(parts[:1+len(source_parts)]) + "/"
-                    break
             if prefix is None:
                 raise PjpmError(f"package directory {path!r} not found at source {ref}")
+            seen_files = set()
             for item in entries:
                 if not item.filename.startswith(prefix):
                     continue
@@ -388,7 +420,11 @@ def install_package(meta, expected_sha256=None):
                     target.mkdir(parents=True, exist_ok=True)
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    with z.open(item) as source, target.open("wb") as output:
+                    key = rel.as_posix().casefold()
+                    if key in seen_files:
+                        raise PjpmError("registry archive contains duplicate file paths")
+                    seen_files.add(key)
+                    with z.open(item) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output)
         (staging / ".pjpm-source.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
         if dest.exists():

@@ -292,6 +292,40 @@ class ManifestTests(unittest.TestCase):
                 os.chdir(old_cwd)
 
 
+    @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
+    def test_install_rejects_linked_cache_ancestor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cwd = os.getcwd()
+            try:
+                os.chdir(temp)
+                Path("other").mkdir()
+                Path(".pjpm").symlink_to("other", target_is_directory=True)
+                with patch.object(pjpm, "http") as request:
+                    with self.assertRaisesRegex(pjpm.PjpmError, "unsafe installation directory"):
+                        pjpm.install_package(release("alpha", "1.0.0"))
+                    request.assert_not_called()
+                self.assertEqual(list(Path("other").iterdir()), [])
+            finally:
+                os.chdir(cwd)
+
+    def test_install_rejects_unsafe_archive_members(self):
+        source = release("alpha", "1.0.0", commit="a" * 40)
+        for member in ("registry/alpha/../outside", "registry/alpha/invalid:name", "registry/alpha/NUL.txt"):
+            with self.subTest(member=member), tempfile.TemporaryDirectory() as temp:
+                data = io.BytesIO()
+                with zipfile.ZipFile(data, "w") as archive:
+                    archive.writestr("registry/alpha/init.pj", "package alpha;")
+                    archive.writestr(member, "invalid")
+                cwd = os.getcwd()
+                try:
+                    os.chdir(temp)
+                    with patch.object(pjpm, "http", return_value=data.getvalue()):
+                        with self.assertRaisesRegex(pjpm.PjpmError, "unsafe path"):
+                            pjpm.install_package(source)
+                    self.assertFalse(Path(".pjpm/packages/alpha/1.0.0").exists())
+                finally:
+                    os.chdir(cwd)
+
     def test_cached_release_replaced_if_archive_changes(self):
         source = release("alpha", "1.0.0", commit="a" * 40)
         def archive_with(text):
