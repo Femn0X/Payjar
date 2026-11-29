@@ -3,6 +3,8 @@ use super::{AstNode, NodeType, Env, PJObject, PJField, Value, Complex, Scope, bu
 use std::{cell::RefCell, rc::Rc};
 
 pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>>>) -> Value {
+    let _depth = sdk::enter_depth();
+    sdk::tick();
     match node.typ {
         NodeType::Int   => Value::Int(node.int_val),
         NodeType::Float => Value::Float(node.fval),
@@ -12,7 +14,9 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
         NodeType::TemplateStr => {
             let mut result = String::new();
             for part in &node.template_parts {
-                result.push_str(&eval(env, part, self_obj.clone()).to_string_repr());
+                let part = eval(env, part, self_obj.clone()).to_string_repr();
+                sdk::check_value_size(result.len().saturating_add(part.len()));
+                result.push_str(&part);
             }
             Value::Str(result)
         }
@@ -128,8 +132,9 @@ fn eval_binary(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObje
     // Fast path for pure integer constants. It avoids constructing
     // intermediate Values; unsupported or overflowing expressions
     // retain the interpreter's normal semantics.
-    if let Some(value) = jit::try_eval_integer_constant(node) {
-        return Value::Int(value);
+    // Embedded execution must account for each expression node.
+    if !sdk::active() {
+        if let Some(value) = jit::try_eval_integer_constant(node) { return Value::Int(value); }
     }
     let lv = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
     let rv = eval(env, node.right.as_ref().unwrap(), self_obj);
@@ -137,7 +142,10 @@ fn eval_binary(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObje
     let is_comp = matches!(lv, Value::Comp(_)) || matches!(rv, Value::Comp(_));
     if op == "+" {
         if matches!(lv, Value::Str(_)) || matches!(rv, Value::Str(_)) {
-            return Value::Str(format!("{}{}", lv.to_string_repr(), rv.to_string_repr()));
+            let left = lv.to_string_repr();
+            let right = rv.to_string_repr();
+            sdk::check_value_size(left.len().saturating_add(right.len()));
+            return Value::Str(left + &right);
         }
         if is_comp {
             let (l, r) = (lv.as_complex(), rv.as_complex());

@@ -383,6 +383,7 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> AstNode {
+        let _depth = super::sdk::enter_depth();
         let cur_typ = self.cur().typ.clone();
         let cur_val = self.cur().value.clone();
 
@@ -569,7 +570,10 @@ impl Parser {
                 self.advance();
                 let mut node = AstNode::new(NodeType::VarAccess);
                 node.name = Some("self".to_string());
+                let mut chain = 0;
                 while self.cur().typ == TokenType::Dot {
+                    chain += 1;
+                    super::sdk::check_chain(chain);
                     self.advance();
                     let member = self.cur().value.clone();
                     self.eat(TokenType::Identifier);
@@ -623,7 +627,10 @@ impl Parser {
                     }
                     self.eat(TokenType::RParen);
                     let mut result = n;
+                    let mut chain = 0;
                     while self.cur().typ == TokenType::Dot {
+                        chain += 1;
+                        super::sdk::check_chain(chain);
                         self.advance();
                         let member = self.cur().value.clone();
                         self.eat(TokenType::Identifier);
@@ -649,7 +656,10 @@ impl Parser {
                 if self.cur().typ == TokenType::Dot {
                     let mut obj = AstNode::new(NodeType::VarAccess);
                     obj.name = Some(name);
+                    let mut chain = 0;
                     while self.cur().typ == TokenType::Dot {
+                        chain += 1;
+                        super::sdk::check_chain(chain);
                         self.advance();
                         let member = self.cur().value.clone();
                         self.eat(TokenType::Identifier);
@@ -722,9 +732,12 @@ impl Parser {
 
     fn parse_term(&mut self) -> AstNode {
         let mut left = self.parse_factor();
+        let mut chain = 0;
         while matches!(self.cur().typ,
             TokenType::Multiply | TokenType::Divide | TokenType::Modulo)
         {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::BinaryOp);
@@ -738,7 +751,10 @@ impl Parser {
 
     fn parse_additive(&mut self) -> AstNode {
         let mut left = self.parse_term();
+        let mut chain = 0;
         while matches!(self.cur().typ, TokenType::Plus | TokenType::Minus) {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::BinaryOp);
@@ -752,12 +768,15 @@ impl Parser {
 
     fn parse_comparison(&mut self) -> AstNode {
         let mut left = self.parse_additive();
+        let mut chain = 0;
         while matches!(self.cur().typ,
             TokenType::EqualEqual | TokenType::NotEqual |
             TokenType::LessThan | TokenType::GreaterThan |
             TokenType::LessEqual | TokenType::GreaterEqual |
             TokenType::Caret | TokenType::Line)
         {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::BinaryOp);
@@ -771,7 +790,10 @@ impl Parser {
 
     fn parse_expression(&mut self) -> AstNode {
         let mut left = self.parse_comparison();
+        let mut chain = 0;
         while self.cur().typ == TokenType::And || self.cur().typ == TokenType::Or {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::LogicalOp);
@@ -1066,6 +1088,7 @@ impl Parser {
     }
 
     fn parse_statement(&mut self) -> AstNode {
+        let _depth = super::sdk::enter_depth();
         let cur_typ = self.cur().typ.clone();
         match cur_typ {
             TokenType::Print => self.parse_print(),
@@ -1166,7 +1189,10 @@ impl Parser {
                         self.advance();
                         let mut obj = AstNode::new(NodeType::VarAccess);
                         obj.name = Some(obj_name);
+                        let mut chain = 0;
                         while self.cur().typ == TokenType::Dot {
+                            chain += 1;
+                            super::sdk::check_chain(chain);
                             self.advance();
                             let member = self.cur().value.clone();
                             self.eat(TokenType::Identifier);

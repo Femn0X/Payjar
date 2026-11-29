@@ -267,6 +267,8 @@ impl Value {
         }
     }
     pub fn to_string_repr(&self) -> String {
+        let _depth = sdk::enter_depth();
+        sdk::tick();
         match self {
             Value::Int(i)    => i.to_string(),
             Value::Float(f)  => {
@@ -300,6 +302,8 @@ impl Value {
         }
     }
     pub fn print(&self) {
+        let _depth = sdk::enter_depth();
+        sdk::tick();
         match self {
             Value::Int(i)   => pj_print!("{}", i),
             Value::Float(f) => {
@@ -333,6 +337,8 @@ impl Value {
         }
     }
     pub fn perror(&self) {
+        let _depth = sdk::enter_depth();
+        sdk::tick();
         match self {
             Value::Int(i)   => pj_eprint!("{}", i),
             Value::Float(f) => {
@@ -635,6 +641,8 @@ pub fn call_func_with_vals(
     arg_vals: Vec<Value>,
     self_obj: Option<Rc<RefCell<PJObject>>>,
 ) -> Value {
+    let _depth = sdk::enter_depth();
+    sdk::tick();
     let saved_scope = Rc::clone(&env.scope);
     env.scope = Scope::new(Some(Rc::clone(&saved_scope)));
 
@@ -737,6 +745,8 @@ fn run_scoped_block(
 // ============================================================
 
 fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>>>) -> Signal {
+    let _depth = sdk::enter_depth();
+    sdk::tick();
     match node.typ {
         NodeType::Print => {
             let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
@@ -840,6 +850,7 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
                     _ => { runtime_error(format!("Runtime Error: for-in requires a list")); }
                 };
                 'for_in: for item in items {
+                    sdk::tick();
                     let saved = Rc::clone(&env.scope);
                     env.scope = Scope::new(Some(Rc::clone(&saved)));
                     Scope::set_declare(&env.scope, node.name.as_deref().unwrap(), item, false);

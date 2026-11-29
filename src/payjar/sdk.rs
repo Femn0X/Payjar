@@ -17,6 +17,7 @@ use std::rc::Rc;
 pub struct PayjarConfig {
     debug: bool,
     input: Option<String>,
+    step_limit: Option<u64>,
 }
 impl PayjarConfig {
     /// Returns the default configuration.
@@ -25,6 +26,8 @@ impl PayjarConfig {
     pub fn debug(mut self, enabled: bool) -> Self { self.debug = enabled; self }
     /// Supplies guest input for each run. None denies input; an empty string represents EOF.
     pub fn input(mut self, input: impl Into<String>) -> Self { self.input = Some(input.into()); self }
+    /// Set a cooperative execution budget; None preserves unlimited step count.
+    pub fn step_limit(mut self, limit: Option<u64>) -> Self { self.step_limit = limit; self }
     /// Whether debug diagnostics are enabled.
     pub fn debug_enabled(&self) -> bool { self.debug }
 }
@@ -73,6 +76,64 @@ struct Capture {
     output: ExecutionResult,
     input: Option<std::collections::VecDeque<String>>,
     packages: HostPackages,
+    steps: Option<u64>,
+    depth: usize,
+}
+const MAX_SOURCE: usize = 1024 * 1024;
+const MAX_WORKSPACE: usize = 8 * MAX_SOURCE;
+const MAX_OUTPUT: usize = 1024 * 1024;
+const MAX_DEPTH: usize = 48;
+
+fn limit_error(message: &str) -> ! {
+    abort(PayjarErrorKind::Runtime, format!("Resource limit: {message}"))
+}
+
+/// Charge one cooperative interpreter step. No effect on the legacy CLI.
+pub(super) fn tick() {
+    let exhausted = CAPTURE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(steps) = slot.as_mut().and_then(|capture| capture.steps.as_mut()) else { return false; };
+        if *steps == 0 { true } else { *steps -= 1; false }
+    });
+    if exhausted { limit_error("execution step budget exhausted"); }
+}
+
+pub(super) struct DepthGuard(bool);
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            CAPTURE.with(|slot| {
+                if let Some(capture) = slot.borrow_mut().as_mut() {
+                    capture.depth -= 1;
+                }
+            });
+        }
+    }
+}
+
+/// Bound nested parser/evaluator/rendering calls before entering them.
+pub(super) fn enter_depth() -> DepthGuard {
+    let entered = CAPTURE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(capture) = slot.as_mut() {
+            if capture.depth >= MAX_DEPTH { return Err(()); }
+            capture.depth += 1;
+            Ok(true)
+        } else { Ok(false) }
+    });
+    match entered { Ok(entered) => DepthGuard(entered), Err(()) => limit_error("nesting depth exceeded") }
+}
+
+pub(super) fn check_chain(count: usize) {
+    if count > 32 && active() { limit_error("expression chain too long"); }
+}
+
+pub(super) fn check_value_size(bytes: usize) {
+    if bytes > MAX_WORKSPACE && active() { limit_error("value size exceeded"); }
+}
+
+fn input_error(message: &str) -> PayjarError {
+    PayjarError { kind: PayjarErrorKind::Runtime, message: format!("Resource limit: {message}"), output: ExecutionResult::default() }
 }
 thread_local! {
     static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
@@ -85,6 +146,9 @@ pub(super) fn emit(stderr: bool, args: fmt::Arguments<'_>, newline: bool) {
         CAPTURE.with(|slot| {
             let mut slot = slot.borrow_mut();
             let capture = slot.as_mut().expect("active capture");
+            let size = capture.output.stdout.len().saturating_add(capture.output.stderr.len())
+                .saturating_add(rendered.len()).saturating_add(usize::from(newline));
+            if size > MAX_OUTPUT { limit_error("captured output exceeds 1 MiB"); }
             let out = if stderr { &mut capture.output.stderr } else { &mut capture.output.stdout };
             out.push_str(&rendered);
             if newline { out.push('\n'); }
@@ -165,7 +229,7 @@ pub(super) fn stage(kind: PayjarErrorKind) {
 /// A persistent, single-threaded instance of the existing interpreter.
 ///
 /// This initial native API is for trusted source only. It requires Rust panic
-/// unwinding, has no execution or memory limits, and does not expose host modules.
+/// unwinding. Cooperative limits are not a complete sandbox or memory ceiling.
 pub struct Payjar {
     env: Env,
     config: PayjarConfig,
@@ -209,6 +273,10 @@ impl Payjar {
     /// No filesystem access, installation, or network resolution is granted.
     /// Paths use '/' separators and are relative to the workspace root.
     pub fn run_workspace(&mut self, entry: &str, files: &BTreeMap<String, String>) -> Result<ExecutionResult, PayjarError> {
+        if files.len() > 512 || files.values().any(|source| source.len() > MAX_SOURCE)
+            || files.values().map(String::len).sum::<usize>() > MAX_WORKSPACE {
+            return Err(input_error("workspace source limits exceeded"));
+        }
         let entry = workspace::canonical_entry(entry).map_err(|message| PayjarError {
             kind: PayjarErrorKind::Unsupported, message, output: ExecutionResult::default(),
         })?;
@@ -225,11 +293,17 @@ impl Payjar {
                 message: "Nested embedded executions on one thread are unsupported".into(),
                 output: ExecutionResult::default() });
         }
+        if source.len() > MAX_SOURCE { return Err(input_error("source exceeds 1 MiB")); }
+        if self.config.input.as_ref().is_some_and(|input| input.len() > MAX_SOURCE) {
+            return Err(input_error("input exceeds 1 MiB"));
+        }
         let root = Rc::clone(&self.env.scope);
         CAPTURE.with(|slot| *slot.borrow_mut() = Some(Capture {
             stage: PayjarErrorKind::Lex, output: ExecutionResult::default(),
             input: self.config.input.as_ref().map(|text| text.lines().map(str::to_owned).collect()),
-            packages: self.packages.clone()
+            packages: self.packages.clone(),
+            steps: self.config.step_limit,
+            depth: 0
         }));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let tokens = tokenize(source);

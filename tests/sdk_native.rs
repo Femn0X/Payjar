@@ -234,3 +234,41 @@ fn explicit_host_packages_are_isolated_and_revocable() {
     engine.set_host_packages(HostPackages::default());
     assert_eq!(engine.run_statements(code).unwrap_err().kind, PayjarErrorKind::Unsupported);
 }
+
+#[test]
+fn cooperative_limits_stop_loops_and_reset_each_run() {
+    let mut engine = Payjar::with_config(PayjarConfig::new().step_limit(Some(100)));
+    let err = engine.run_statements("println(7); while (1) {}").unwrap_err();
+    assert_eq!(err.kind, PayjarErrorKind::Runtime);
+    assert!(err.message.contains("step budget"));
+    assert_eq!(err.output.stdout, "7\n");
+    let err = engine.run_statements("range(1000000000);").unwrap_err();
+    assert!(err.message.contains("step budget"));
+    assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
+}
+
+#[test]
+fn nested_syntax_recursive_calls_and_cyclic_display_are_bounded() {
+    let mut engine = Payjar::new();
+    let nested = format!("println({}1{});", "(".repeat(200), ")".repeat(200));
+    assert!(engine.run_statements(&nested).unwrap_err().message.contains("nesting depth"));
+    let chain = format!("println(1{});", "+1".repeat(200));
+    assert!(engine.run_statements(&chain).unwrap_err().message.contains("expression chain"));
+    let recursive = "func again() -> Int { return again(); } println(again());";
+    assert!(engine.run_statements(recursive).unwrap_err().message.contains("nesting depth"));
+    let err = engine.run_statements("let a:Array = []; a.append(a); println(a);").unwrap_err();
+    assert!(err.message.contains("nesting depth"));
+    engine.run_statements("a.pop();").unwrap();
+    assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
+}
+
+#[test]
+fn source_and_output_limits_report_errors() {
+    let mut engine = Payjar::new();
+    assert!(engine.run_statements(&" ".repeat(1024*1024+1)).unwrap_err().message.contains("source exceeds"));
+    let code = format!("let s:Str = \"{}\"; println(s+s);", "x".repeat(600_000));
+    let err = engine.run_statements(&code).unwrap_err();
+    assert!(err.message.contains("captured output"));
+    assert!(err.output.stdout.len() <= 1024*1024);
+    assert_eq!(engine.run_statements("println(1);").unwrap().stdout, "1\n");
+}
