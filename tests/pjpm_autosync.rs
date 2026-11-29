@@ -60,3 +60,24 @@ fn project_targets_and_direct_file_rejection() {
     assert!(!command(&["run", "--bin", "missing"]).status.success());
     assert!(command(&["cli"]).status.success());
 }
+
+#[test]
+#[cfg(not(windows))]
+fn native_config_path_dependencies_follow_nested_libraries() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for folder in ["app", "Lib/src", "Helper"] { fs::create_dir_all(root.join(folder)).unwrap(); }
+    fs::write(root.join("app/config.toml"), "[package]\nname=\"app\"\nversion=\"1.0.0\"\n[bin]\nname=\"app\"\npath=\"main.pj\"\n[dependencies]\nLib={path=\"../Lib\",version=\"^1.0.0\"}\n").unwrap();
+    fs::write(root.join("app/main.pj"), "import Lib; public class main(@self) { println(answer()); }").unwrap();
+    fs::write(root.join("Lib/config.toml"), "[package]\nname=\"Lib\"\nversion=\"1.0.0\"\n[lib]\nname=\"Lib\"\npath=\"src/lib.pj\"\n[dependencies]\nHelper={path=\"../Helper\"}\n").unwrap();
+    fs::write(root.join("Lib/src/lib.pj"), "package Lib; import Helper; func answer() -> Int { return helper(); }").unwrap();
+    fs::write(root.join("Helper/config.toml"), "[package]\nname=\"Helper\"\nversion=\"1.0.0\"\n[lib]\nname=\"Helper\"\npath=\"helper.pj\"\n").unwrap();
+    fs::write(root.join("Helper/helper.pj"), "package Helper; func helper() -> Int { return 42; }").unwrap();
+    let result = run(&root.join("app"), &root.join("app/main.pj"), None);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), "42");
+    assert!(!root.join("app/.pjpm").exists());
+    fs::remove_file(root.join("Helper/helper.pj")).unwrap();
+    let result = run(&root.join("app"), &root.join("app/main.pj"), None);
+    assert!(!result.status.success());
+}

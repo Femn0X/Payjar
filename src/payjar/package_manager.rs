@@ -26,10 +26,10 @@ fn has_declared_config_dependencies(project_root: &Path) -> Result<bool, String>
         let data = fs::read_to_string(&config).map_err(|error| format!("Cannot read {}: {error}", config.display()))?;
         let data: toml::Value = toml::from_str(&data).map_err(|error| format!("Invalid config.toml: {error}"))?;
         if let Some(dependencies) = data.get("dependencies") {
-            return dependencies.as_table().map(|table| !table.is_empty())
+            return dependencies.as_table().map(|table| !table.is_empty() || project_root.join("pjpm.lock").is_file())
                 .ok_or_else(|| "[dependencies] must be a table".into());
         }
-        if data.get("package").is_some() { return Ok(false); }
+        if data.get("package").is_some() { return Ok(project_root.join("pjpm.lock").is_file()); }
     }
     Ok(project_root.join("pjpackage.toml").is_file())
 }
@@ -78,10 +78,69 @@ fn safe_lock_version(version: &str) -> bool {
         && version.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-' | b'+'))
 }
 
+fn config_value(root: &Path) -> Result<Option<toml::Value>, String> {
+    let path = root.join("config.toml");
+    if !path.is_file() { return Ok(None); }
+    let raw = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    toml::from_str(&raw).map(Some).map_err(|error| format!("invalid config.toml: {error}"))
+}
+
+fn library_entry(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let mut entry = "init.pj".to_owned();
+    if let Some(config) = config_value(root)? {
+        if let Some(package) = config.get("package") {
+            if package.get("name").and_then(toml::Value::as_str) != Some(name) {
+                return Err(format!("library manifest name does not match {name}"));
+            }
+            if package.get("language").and_then(toml::Value::as_str).is_some_and(|s| s != "payjar") {
+                return Err(format!("{name}: direct import requires a Payjar library"));
+            }
+            let lib = config.get("lib").ok_or_else(|| format!("{name}: config.toml needs [lib]"))?;
+            entry = lib.get("path").and_then(toml::Value::as_str)
+                .ok_or("lib.path must be a string")?.to_owned();
+        }
+    }
+    let relative = Path::new(&entry);
+    if relative.is_absolute() || relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err("invalid library entry path".into());
+    }
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let path = root.join(relative).canonicalize().map_err(|error| format!("{name}: missing library entry: {error}"))?;
+    if !path.starts_with(&root) || !path.is_file() || path.extension().and_then(|s| s.to_str()) != Some("pj") {
+        return Err("library entry must be a .pj file inside its package".into());
+    }
+    Ok(path)
+}
+
+fn explicit_local_packages(root: &Path, found: &mut std::collections::BTreeMap<String, PathBuf>, stack: &mut Vec<PathBuf>) -> Result<(), String> {
+    if stack.len() >= 64 { return Err("local dependency depth exceeded".into()); }
+    let Some(config) = config_value(root)? else { return Ok(()); };
+    let Some(deps) = config.get("dependencies").and_then(toml::Value::as_table) else { return Ok(()); };
+    for (name, spec) in deps {
+        let Some(path) = spec.get("path").and_then(toml::Value::as_str) else { continue; };
+        if Path::new(path).is_absolute() { return Err("local dependency path must be relative".into()); }
+        let folder = root.join(path).canonicalize().map_err(|error| format!("{name}: {error}"))?;
+        if stack.contains(&folder) { return Err(format!("local dependency cycle: {name}")); }
+        if let Some(previous) = found.get(name) {
+            if previous != &folder { return Err(format!("conflicting local paths for {name}")); }
+            continue;
+        }
+        library_entry(&folder, name)?;
+        found.insert(name.clone(), folder.clone());
+        stack.push(folder.clone());
+        explicit_local_packages(&folder, found, stack)?;
+        stack.pop();
+    }
+    Ok(())
+}
+
 pub fn package_init_path(project_root: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
         return Err("invalid package name".into());
     }
+    let mut paths = std::collections::BTreeMap::new();
+    explicit_local_packages(project_root, &mut paths, &mut vec![project_root.to_path_buf()])?;
+    if let Some(folder) = paths.get(name) { return library_entry(folder, name); }
     // Explicit local package sources win over anything from the package manager.
     let local = project_root.join(name).join("init.pj");
     if local.is_file() {
@@ -102,7 +161,9 @@ pub fn package_init_path(project_root: &Path, name: &str) -> Result<PathBuf, Str
     let version = record.get("version").and_then(|value| value.as_str())
         .filter(|version| safe_lock_version(version))
         .ok_or_else(|| format!("Invalid locked version for package '{}'", name))?;
-    let installed = project_root.join(".pjpm").join("packages").join(name).join(version).join("init.pj");
+    let folder = project_root.join(".pjpm").join("packages").join(name).join(version);
+    let installed = folder.join("init.pj");
+    if folder.join("config.toml").is_file() { return library_entry(&folder, name); }
     if installed.is_file() {
         return Ok(installed);
     }

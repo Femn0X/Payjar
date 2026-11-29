@@ -23,8 +23,8 @@ def archive():
             manifest = f'[package]\nschema=2\nname="{name}"\nversion="1.0.0"\nlanguage="payjar"\n'
             if name == "Demo":
                 manifest += '[dependencies]\nHelper="1.0.0"\n'
-            out.writestr(f"registry/{name}/pjpackage.toml", manifest)
-            out.writestr(f"registry/{name}/init.pj", source)
+            out.writestr(zipfile.ZipInfo(f"registry/{name}/pjpackage.toml"), manifest)
+            out.writestr(zipfile.ZipInfo(f"registry/{name}/init.pj"), source)
     return stream.getvalue()
 
 with patch.object(pjpm, "registry_candidates", side_effect=lambda name: [metadata(name)]), \

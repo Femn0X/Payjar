@@ -549,5 +549,41 @@ class DependencyLifecycleTests(unittest.TestCase):
         self.assertEqual(Path("pjpackage.toml").read_bytes(), old_manifest)
 
 
+
+class ConfigPathDependencyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+        Path("app").mkdir()
+        Path("Lib/src").mkdir(parents=True)
+        Path("Lib/config.toml").write_text('[package]\nname="Lib"\nversion="1.0.0"\n[lib]\nname="Lib"\npath="src/lib.pj"\n[dependencies]\nHelper="2.0.0"\n')
+        Path("Lib/src/lib.pj").write_text("package Lib; func hello() -> Int { return 42; }")
+        os.chdir("app")
+        Path("config.toml").write_text('[package]\nname="app"\nversion="1.0.0"\n[dependencies]\nLib={path="../Lib",version="^1.0.0"}\n')
+
+    def test_expands_local_dependencies_without_network(self):
+        with patch.object(pjpm, "http", side_effect=AssertionError("network")):
+            roots, local = pjpm.dependency_graph_inputs(pjpm.project_dependencies())
+        self.assertEqual(roots, {"Helper":"2.0.0"})
+        self.assertEqual(local["Lib"], Path("../Lib").resolve())
+
+    def test_local_version_mismatch_and_missing_entry(self):
+        with self.assertRaisesRegex(pjpm.PjpmError, "local version"):
+            pjpm.remote_dependencies({"Lib":{"path":"../Lib","version":"2.0.0"}})
+        Path("../Lib/src/lib.pj").unlink()
+        with self.assertRaisesRegex(pjpm.PjpmError, "library entry"):
+            pjpm.remote_dependencies(pjpm.project_dependencies())
+
+    def test_config_registry_release(self):
+        text = '[package]\nname="Lib"\nversion="1.0.0"\n[lib]\nname="Lib"\npath="src/lib.pj"\n'
+        with patch.object(pjpm, "http", return_value=text):
+            meta = pjpm.read_registry_manifest("Lib", "a"*40, "Lib")
+        self.assertEqual(meta["manifest"], "config.toml")
+        self.assertEqual(meta["language"], "payjar")
+
+
 if __name__ == "__main__":
     unittest.main()
