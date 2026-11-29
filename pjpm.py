@@ -289,6 +289,21 @@ def read_lock():
     return value
 
 
+def cached_sources_present(root):
+    # A source marker alone is not enough: a deleted package entry must trigger
+    # restoration, even if the cached marker still agrees with the lock.
+    try:
+        for name in (MANIFEST, LEGACY, "init.pj"):
+            if (root / name).is_symlink():
+                return False
+        manifest = load_manifest(root)
+        if manifest["language"] == "payjar":
+            return (root / "init.pj").is_file()
+        return True
+    except (PjpmError, OSError, ValueError, TypeError):
+        return False
+
+
 def packages_ready(requirements):
     """No network is needed if the exact dependency set and cached packages match the lock."""
     lock = read_lock()
@@ -317,7 +332,7 @@ def packages_ready(requirements):
         if source_file.is_symlink() or not source_file.is_file():
             return False
         try:
-            if json.loads(source_file.read_text(encoding="utf-8")) != item:
+            if json.loads(source_file.read_text(encoding="utf-8")) != item or not cached_sources_present(source_file.parent):
                 return False
         except (OSError, ValueError):
             return False
@@ -448,7 +463,7 @@ def install_package(meta, expected_sha256=None):
     if dest.exists() and marker.is_file():
         try:
             current = json.loads(marker.read_text(encoding="utf-8"))
-            if current == record:
+            if current == record and cached_sources_present(dest):
                 print(f"{name} {version} already installed")
                 return record
         except (ValueError, OSError):

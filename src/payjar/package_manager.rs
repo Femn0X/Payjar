@@ -17,7 +17,7 @@ pub fn project_root_for_script(script_path: &Path) -> PathBuf {
     let absolute = if script_path.is_absolute() { script_path.to_path_buf() } else { cwd.join(script_path) };
     let absolute = absolute.canonicalize().unwrap_or(absolute);
     absolute.parent().and_then(|parent| parent.ancestors().find(|candidate| is_project(candidate)))
-        .map(Path::to_path_buf).unwrap_or(cwd)
+        .map(|root| root.canonicalize().unwrap_or_else(|_| root.to_path_buf())).unwrap_or(cwd)
 }
 
 fn has_declared_config_dependencies(project_root: &Path) -> Result<bool, String> {

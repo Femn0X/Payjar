@@ -28,5 +28,6 @@ def archive():
     return stream.getvalue()
 
 with patch.object(pjpm, "registry_candidates", side_effect=lambda name: [metadata(name)]), \
+     patch.object(pjpm, "read_registry_manifest", side_effect=lambda name, ref, path: metadata(name)), \
      patch.object(pjpm, "http", return_value=archive()):
     raise SystemExit(pjpm.main())

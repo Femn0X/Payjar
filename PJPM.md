@@ -132,3 +132,5 @@ Adding/removing dependencies preserves unrelated pinned versions and archive dig
 ### Zero-command dependency setup
 
 Declare dependencies once in the project manifest or config. Run the program normally with `import Package;`. Native Payjar automatically synchronizes the lock/cache before executing source, including nested project entry points, and follows imports inside installed Payjar packages. A complete matching cache avoids network access. No build scripts run automatically. The restricted SDKs retain host-supplied workspaces; this native CLI behavior does not grant filesystem or network access to embedded guests.
+
+If a cached Payjar package's `init.pj` disappears, automatic synchronization restores it from the locked source archive instead of trusting the source marker alone. This is entry-presence validation, not a per-file integrity audit.

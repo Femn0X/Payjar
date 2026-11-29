@@ -372,6 +372,14 @@ class PortableWorkspaceTests(unittest.TestCase):
         Path("config.toml").write_text('[dependencies]\nDemo="1.0.0"\n', encoding="utf-8")
         return folder
 
+    def test_missing_payjar_entry_invalidates_cache(self):
+        folder = self.install()
+        self.assertTrue(pjpm.packages_ready({"Demo": "1.0.0"}))
+        (folder / "init.pj").unlink()
+        self.assertFalse(pjpm.packages_ready({"Demo": "1.0.0"}))
+        with self.assertRaisesRegex(pjpm.PjpmError, "offline cache"):
+            pjpm.verify_offline({"Demo": "1.0.0"}, argparse.Namespace())
+
     def test_locked_export_is_offline_and_deterministic(self):
         self.install()
         Path("secret.txt").write_text("not source")

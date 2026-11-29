@@ -30,4 +30,10 @@ fn native_import_installs_declared_transitive_packages_and_reuses_cache() {
     assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
     assert_eq!(String::from_utf8_lossy(&second.stdout).trim(), "42");
     assert_eq!(fs::read(project.join("pjpm.lock")).unwrap(), lock);
+    fs::remove_file(project.join(".pjpm/packages/Helper/1.0.0/init.pj")).unwrap();
+    let restored = run(temp.path(), &entry, Some(&fixture));
+    assert!(restored.status.success(), "{}", String::from_utf8_lossy(&restored.stderr));
+    assert!(String::from_utf8_lossy(&restored.stdout).lines().any(|line| line == "42"));
+    assert!(project.join(".pjpm/packages/Helper/1.0.0/init.pj").is_file());
+    assert_eq!(fs::read(project.join("pjpm.lock")).unwrap(), lock);
 }
