@@ -189,7 +189,7 @@ export default function App() {
         <header className="toolbar">
           <div className="breadcrumbs"><span>Payjar</span><span className="crumb-separator">/</span><strong>{activePath || 'No file selected'}</strong></div>
           <div className="toolbar-actions">
-            <span className="runtime-pill"><span className="connection-dot" /> In-browser runtime</span>
+            <span className="runtime-pill"><span className="connection-dot" /> Rust WASM runtime</span>
             <button className="secondary-button" onClick={() => downloadFile()} disabled={!activePath}>Export file</button>
             <button className="primary-button" onClick={() => window.dispatchEvent(new CustomEvent('payjar:run'))} disabled={!activePath}><span>▶</span> Run</button>
           </div>

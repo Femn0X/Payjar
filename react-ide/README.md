@@ -1,69 +1,27 @@
 # Payjar Studio
 
-Payjar Studio is the browser IDE inside \`react-ide/\`, built with React, Vite and Monaco Editor. The existing Tauri shell remains available for future desktop integration.
+The React/Vite/Monaco browser IDE executes Payjar through the shared Rust WebAssembly runtime, not the legacy TypeScript interpreter. Workspace files are passed directly to the Rust virtual resolver. The UI runs each program in a fresh worker, with a Stop button and a 20-second wall-clock limit. This is not a security sandbox: memory exhaustion, engine bugs, and platform-specific limitations remain possible.
 
-## Run locally
+## Build and run locally
 
-Requirements: Node.js 18 or newer and npm.
+Use Node.js 24, npm, nightly Rust with rust-src and wasm32-unknown-unknown, and wasm-bindgen-cli 0.2.129. From the repository root:
 
-\`\`\`bash
+```sh
+rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.129 --locked
+RUSTFLAGS='-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false' cargo +nightly build -Zbuild-std=std,panic_unwind --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir bindings/wasm/pkg-web bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+wasm-bindgen --target nodejs --out-dir bindings/wasm/pkg-node bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+node bindings/wasm/build-npm.mjs
 cd react-ide
-npm install
+npm ci
 npm run dev
-\`\`\`
-
-Open the local URL printed by Vite (usually http://localhost:5173).
-
-To build the browser app:
-
-\`\`\`bash
-npm run build
-npm run preview
-\`\`\`
-
-The Tauri development command remains \`npm run tauri:dev\` and requires the Rust toolchain plus the platform-specific Tauri prerequisites.
-
-## Included features
-
-- Monaco editor with Payjar syntax highlighting and cursor position
-- Multiple workspace files, tabs, file filtering, create and delete actions
-- In-browser execution using the TypeScript Payjar lexer, parser and interpreter
-- Terminal output and visible runtime errors
-- Browser-local autosave through localStorage
-- Import source files, export an individual file, and import/export a JSON workspace backup
-- Responsive dark interface
-
-## Imports and Java-like declarations
-
-The browser runtime supports workspace-relative source imports and the declaration style used in the repository examples:
-
-```payjar
-import "lib/greeter.pj";
-
-public class main(@self) {
-    let greeter: Any = new Greeter("Hello");
-    println(greeter.greet("World"));
-    println("6 squared is " + toStr(square(6)));
-}
 ```
 
-Imported files should contain top-level `func` declarations and/or top-level classes, not another `main` entry point. Import paths are relative to the importing file, accept an optional `.pj` extension, and must refer to files already present in the Explorer. Circular imports and paths escaping the workspace root are rejected. The browser runtime supports typed parameters, return types, typed local variables, class fields, `self`, `new Class(...)`, and method calls; type annotations are currently parsed for compatibility but are not runtime type checks. Visibility keywords are accepted syntactically, but access control is not enforced by the browser runtime.
+For a production browser build, run `npm run build` then `npm run preview`. The build copies the generated runtime into a gitignored directory. There is deliberately no fake execution or automatic TypeScript fallback. Modern browsers must support WebAssembly exception handling.
 
+## Workspace behavior
 
+The existing editor, file tabs, syntax highlighting, localStorage autosave, and workspace JSON import/export remain. Relative quoted imports such as `import "lib/helper.pj";` resolve within the supplied workspace. Named folder packages can use `name/init.pj` and `package name;`. Import libraries contain functions, classes and enums, not another main entry point. Missing imports, cycles and escapes above the virtual root produce errors.
 
-- The browser IDE stores workspace text in the current browser profile. Export a workspace JSON backup to move it to another browser or device.
-- Importing source files copies their text into the browser workspace; it does not connect to or modify a GitHub repository or local disk.
-- The browser interpreter has been updated toward Payjar 1.5.0: decimal literals, escaped strings, comment markers inside strings, logical operators, unary negation, and `if`/`else if`/`else` and `while` statements are now recognized and evaluated.
-- **This is not yet full runtime parity with the native Rust interpreter.** Package/import loading, native modules (including filesystem, networking, SQLite and GUI), async/await/tasks, enums, exception handling, complex numbers, arrays/maps and full loop-control semantics are not all implemented in TypeScript. Programs using those features may still behave differently.
-- Native Payjar uses floating-point division for `/`; the browser runtime now matches that behavior instead of truncating integer division.
-- `readln(...)` input is requested through the browser prompt dialog. Browser execution cannot run arbitrary Rust or shell commands.
-- Browser storage can be cleared by browser settings. Keep backups of important work.
-- The Tauri shell and native filesystem integration are not wired into this web workspace yet.
-
-## Project layout
-
-- \`src/App.tsx\` — workspace UI and browser file management
-- \`src/components/Editor.tsx\` — Monaco editor and Payjar execution panel
-- \`src/syntax.ts\` — Monaco language tokenization and editor configuration
-- \`payjar.ts\` — TypeScript lexer, parser and interpreter
-- \`src-tauri/\` — existing desktop shell scaffold
+Use the Program input box to supply lines for readln/readi/readf before running; the Rust SDK buffers input and output rather than using modal browser prompts. Each run starts a fresh engine. Native filesystem, shell, network, GUI and database modules are not available in the restricted browser runtime. Only trusted source should be run. The old payjar.ts is retained as historical code but no longer imported by the editor. Existing checked-in dist and Android APK files are not regenerated by this source migration; build fresh artifacts before distribution. Tauri/Android execution requires separate device testing.
