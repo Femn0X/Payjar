@@ -3,3 +3,5 @@
 /pkg-web/
 /node_modules/
 /package-lock.json
+/dist-npm/
+/package-artifacts/

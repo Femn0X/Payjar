@@ -40,6 +40,25 @@ jobs:
       - name: Execute Chromium WASM regression tests
         working-directory: bindings/wasm
         run: npm run test:browser
+      - name: Assemble and test installable npm package
+        working-directory: bindings/wasm
+        run: |
+          node build-npm.mjs
+          mkdir -p package-artifacts
+          npm pack ./dist-npm --pack-destination package-artifacts
+          consumer="$(mktemp -d)"
+          cp tests/npm-consumer.mjs tests/npm-consumer.ts "$consumer/"
+          archive="$PWD/package-artifacts/payjar-sdk-1.5.0.tgz"
+          cd "$consumer"
+          npm init -y
+          npm pkg set type=module
+          npm install --ignore-scripts "$archive"
+          node npm-consumer.mjs
+          npm exec --yes --package=typescript@5.9.3 -- tsc --strict --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 npm-consumer.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-payjar-npm
+          path: bindings/wasm/package-artifacts/*.tgz
       - uses: actions/upload-artifact@v4
         with:
           name: experimental-payjar-wasm

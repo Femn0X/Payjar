@@ -99,3 +99,7 @@ The C adapter at [bindings/c](../bindings/c/README.md) exposes opaque, thread-af
 ## Python SDK
 
 The Python package in [bindings/python](../bindings/python/README.md) calls the actual C library through ctypes. It provides typed output, structured exceptions, file execution selected by the host, persistent state, explicit reset/configuration and thread-affine context management. The integration workflow builds the native library on Linux, macOS and Windows and executes the Python suite on each. Native wheel bundling and publication remain pending. The WASI adapter's first CI execution under Wasmtime passed at 7b5a30c.
+
+## JavaScript and TypeScript package
+
+The private development package @payjar/sdk is assembled from the real generated browser and Node WASM bindings by bindings/wasm/build-npm.mjs. Its typed wrapper copies output before freeing native result handles, normalizes structured errors, supports isolated engines, and provides explicit disposal. CI packs it, installs the resulting tarball into an independent consumer, runs Node execution tests and checks TypeScript declarations. The direct browser binding is already tested by Chromium; packaged browser integration and the IDE migration remain to be verified. No npm publishing occurs. Existing IDE workspace imports are not yet supported by the restricted runtime, so the legacy IDE is intentionally unchanged until a virtual package resolver is implemented.
