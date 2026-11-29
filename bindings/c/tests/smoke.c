@@ -16,9 +16,18 @@ static pj_result *run(pj_engine *engine, const char *source, int32_t kind, const
     return result;
 }
 
+typedef struct { pj_engine *engine; int calls; } callback_context;
+
 static int32_t host_callback(void *context, const uint8_t *request, size_t request_len, pj_bytes *response) {
-    int *calls = context;
-    ++*calls;
+    callback_context *state = context;
+    ++state->calls;
+    assert(pj_engine_reset(state->engine) == PJ_INVALID_ARGUMENT);
+    assert(pj_engine_configure(state->engine, 0, NULL, 0) == PJ_INVALID_ARGUMENT);
+    assert(pj_engine_set_step_limit(state->engine, 1, 0) == PJ_INVALID_ARGUMENT);
+    pj_result *nested = pj_run(state->engine, NULL, 0, 1);
+    assert(pj_result_kind(nested) == PJ_INVALID_ARGUMENT);
+    pj_result_free(nested);
+    pj_engine_free(state->engine); /* Must not free the live engine. */
     const char *expected = "{\"args\":[21],\"function\":\"double\",\"package\":\"Demo\"}";
     assert(request_len == strlen(expected) && memcmp(request, expected, request_len) == 0);
     static const uint8_t answer[] = "42";
@@ -72,16 +81,17 @@ int main(void) {
                                  (const uint8_t *)bad_json, strlen(bad_json));
     assert(pj_result_kind(workspace) == PJ_INVALID_ARGUMENT);
     pj_result_free(workspace);
-    int calls = 0;
+    callback_context state = { a, 0 };
     const char *allow = "{\"Demo\":[\"double\"]}";
     const char *host_code = "println(hostCall(\"Demo\", \"double\", [21]));";
     pj_result *host_result = pj_run_with_host(a, (const uint8_t *)host_code, strlen(host_code), 1,
-                                             (const uint8_t *)allow, strlen(allow), host_callback, &calls);
+                                             (const uint8_t *)allow, strlen(allow), host_callback, &state);
     assert(host_result != NULL && pj_result_kind(host_result) == PJ_OK);
-    assert(calls == 1 && equals(pj_result_stdout(host_result), "42\n"));
+    assert(state.calls == 1 && equals(pj_result_stdout(host_result), "42\n"));
     pj_result_free(host_result);
+    pj_result_free(run(a, "println(42);", PJ_OK, "42\n"));
     pj_result_free(run(a, host_code, PJ_UNSUPPORTED, ""));
-    assert(calls == 1);
+    assert(state.calls == 1);
     assert(pj_engine_set_step_limit(a, 1, 100) == PJ_OK);
     pj_result *limited = run(a, "println(7); while (1) {}", PJ_RUNTIME, "7\n");
     assert(pj_result_message(limited).len > 0);

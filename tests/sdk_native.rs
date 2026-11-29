@@ -309,3 +309,16 @@ fn privileged_builtin_aliases_cannot_bypass_sdk_policy() {
     }
     assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
 }
+
+#[test]
+fn host_bridge_bounds_total_text_before_copying_values() {
+    use payjar::HostPackages;
+    let mut packages = HostPackages::default();
+    packages.register("Demo", "echo", |_| Ok(serde_json::Value::String("x".repeat(8 * 1024 * 1024 + 1)))).unwrap();
+    let mut engine = Payjar::new();
+    engine.set_host_packages(packages);
+    let err = engine.run_statements(r#"hostCall("Demo", "echo", []);"#).unwrap_err();
+    assert_eq!(err.kind, PayjarErrorKind::Runtime);
+    assert!(err.message.contains("text size limit"));
+    assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
+}

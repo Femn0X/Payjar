@@ -10,6 +10,8 @@ extern "C" {
  * one thread, with no overlapping calls. Each returned result is owned by
  * the caller and independent of the engine. Free exactly once with the
  * corresponding library function. Do not pass stale or arbitrary pointers.
+ * Engine operations reject active or unregistered engines; free on an active
+ * engine is ignored. This is not validation of arbitrary foreign memory.
  * UTF-8 views use byte lengths, are not NUL terminated, and must not be freed.
  * Result views remain valid until pj_result_free; version view is static.
  * NULL with zero input length disables input; non-NULL with zero length is EOF.

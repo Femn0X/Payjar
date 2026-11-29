@@ -166,7 +166,7 @@ fn https_fallback(url: &str, method: &str, body: Option<&str>, ct: Option<&str>)
     } else {
         let mut cmd = Command::new("curl");
         // restrict protocols (no file://, ftp://, ...) and add a timeout
-        cmd.args(["-q", "-sS", "--proto", "=http,https", "--max-time", "15", "--max-filesize", "16777216", "--write-out", "\n%{http_code}", "-X", method]);
+        cmd.args(["-q", "--globoff", "-sS", "--proto", "=http,https", "--max-time", "15", "--max-filesize", "16777216", "--write-out", "\n%{http_code}", "-X", method]);
         if method == "POST" {
             if let Some(c) = ct { cmd.arg("-H").arg(format!("Content-Type: {}", c)); }
             if let Some(b) = body { cmd.arg("--data-raw").arg(b); }
@@ -235,19 +235,7 @@ fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Re
 
     let mut reader = BufReader::new(stream);
 
-    // Parse status line
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line).map_err(|e| e.to_string())?;
-    let status_code: i64 = status_line.split_whitespace().nth(1)
-        .and_then(|s| s.parse().ok()).filter(|status| (100..=599).contains(status))
-        .ok_or("invalid HTTP status")?;
-
-    // Skip headers
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if line == "\r\n" || line.is_empty() { break; }
-    }
+    let status_code = read_response_head(&mut reader)?;
 
     // Read body
     let mut resp_body = String::new();
@@ -258,9 +246,46 @@ fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Re
     Ok((resp_body, status_code))
 }
 
+// A remote peer must not be able to allocate arbitrarily long header lines.
+fn read_response_head(reader: &mut impl BufRead) -> Result<i64, String> {
+    const MAX_HEADERS: u64 = 64 * 1024;
+    let mut limited = reader.take(MAX_HEADERS);
+    let mut line = Vec::new();
+    if limited.read_until(b'\n', &mut line).map_err(|e| e.to_string())? == 0
+        || !line.ends_with(b"\r\n") {
+        return Err("invalid or oversized HTTP status line".into());
+    }
+    let status = std::str::from_utf8(&line).map_err(|_| "invalid HTTP status line")?;
+    let mut parts = status.split_whitespace();
+    if !matches!(parts.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err("invalid HTTP protocol".into());
+    }
+    let code = parts.next().and_then(|s| s.parse::<i64>().ok())
+        .filter(|code| (100..=599).contains(code)).ok_or("invalid HTTP status")?;
+    loop {
+        line.clear();
+        let size = limited.read_until(b'\n', &mut line).map_err(|e| e.to_string())?;
+        if size == 0 || !line.ends_with(b"\r\n") {
+            return Err("truncated or oversized HTTP headers".into());
+        }
+        if line == b"\r\n" { return Ok(code); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_headers_are_bounded_and_do_not_consume_body() {
+        let mut input = std::io::Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello");
+        assert_eq!(read_response_head(&mut input).unwrap(), 200);
+        let mut body = String::new();
+        input.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "hello");
+        let oversized = format!("HTTP/1.1 200 OK\r\nX-Test: {}\r\n\r\n", "a".repeat(65_536));
+        assert!(read_response_head(&mut std::io::Cursor::new(oversized)).is_err());
+        assert!(read_response_head(&mut std::io::Cursor::new(b"HTTP/1.1 200 OK\r\n")).is_err());
+    }
     #[test]
     fn url_components_include_query_without_explicit_path() {
         assert_eq!(parse_url_parts("https://example.com?q=1").unwrap(), ["https","example.com","443","/","q=1"]);

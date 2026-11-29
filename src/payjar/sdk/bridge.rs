@@ -36,43 +36,51 @@ pub(super) fn call(packages: &HostPackages, args: Vec<Value>) -> Value {
     let Some(callback) = packages.functions.get(&(package.clone(), function.clone())) else {
         abort(PayjarErrorKind::Unsupported, format!("hostCall: {package}.{function} is not registered"));
     };
-    let mut budget = 100_000;
+    let mut budget = Budget::new();
     let args: Vec<Json> = values.borrow().iter().map(|value| to_json(value, 0, &mut budget)).collect();
     let result = callback(&args).unwrap_or_else(|message| error(format!("hostCall {package}.{function}: {message}")));
-    let mut budget = 100_000;
+    let mut budget = Budget::new();
     from_json(result, 0, &mut budget)
 }
 
-fn check(depth: usize, budget: &mut usize) {
-    if depth >= 64 || *budget == 0 { error("hostCall: value nesting or size limit exceeded"); }
-    *budget -= 1;
+struct Budget { nodes: usize, bytes: usize }
+impl Budget {
+    fn new() -> Self { Self { nodes: 100_000, bytes: 8 * 1024 * 1024 } }
+    fn node(&mut self, depth: usize) {
+        if depth >= 64 || self.nodes == 0 { error("hostCall: value nesting or size limit exceeded"); }
+        self.nodes -= 1;
+    }
+    fn text(&mut self, length: usize) {
+        self.bytes = self.bytes.checked_sub(length)
+            .unwrap_or_else(|| error("hostCall: text size limit exceeded"));
+    }
 }
 
-fn to_json(value: &Value, depth: usize, budget: &mut usize) -> Json {
-    check(depth, budget);
+fn to_json(value: &Value, depth: usize, budget: &mut Budget) -> Json {
+    budget.node(depth);
     match value {
         Value::Null => Json::Null,
         Value::Int(n) => Json::Number(Number::from(*n)),
         Value::Float(n) => Json::Number(Number::from_f64(*n).unwrap_or_else(|| error("hostCall: non-finite number"))),
-        Value::Str(s) => Json::String(s.clone()),
+        Value::Str(s) => { budget.text(s.len()); Json::String(s.clone()) },
         Value::List(items) => Json::Array(items.borrow().iter().map(|v| to_json(v, depth+1, budget)).collect()),
-        Value::Map(items) => Json::Object(items.borrow().iter().map(|(k,v)| (k.clone(), to_json(v, depth+1, budget))).collect()),
+        Value::Map(items) => Json::Object(items.borrow().iter().map(|(k,v)| { budget.text(k.len()); (k.clone(), to_json(v, depth+1, budget)) }).collect()),
         _ => error("hostCall: unsupported value type"),
     }
 }
 
-fn from_json(value: Json, depth: usize, budget: &mut usize) -> Value {
-    check(depth, budget);
+fn from_json(value: Json, depth: usize, budget: &mut Budget) -> Value {
+    budget.node(depth);
     match value {
         Json::Null => Value::Null,
         Json::Bool(v) => Value::Int(i64::from(v)),
-        Json::String(v) => Value::Str(v),
+        Json::String(v) => { budget.text(v.len()); Value::Str(v) },
         Json::Number(v) => {
             if let Some(n) = v.as_i64() { Value::Int(n) }
             else if v.is_u64() { error("hostCall: integer outside signed 64-bit range") }
             else { Value::Float(v.as_f64().unwrap_or_else(|| error("hostCall: invalid number"))) }
         }
         Json::Array(v) => Value::List(Rc::new(RefCell::new(v.into_iter().map(|v| from_json(v, depth+1, budget)).collect()))),
-        Json::Object(v) => Value::Map(Rc::new(RefCell::new(v.into_iter().map(|(k,v)| (k, from_json(v, depth+1, budget))).collect()))),
+        Json::Object(v) => Value::Map(Rc::new(RefCell::new(v.into_iter().map(|(k,v)| { budget.text(k.len()); (k, from_json(v, depth+1, budget)) }).collect()))),
     }
 }

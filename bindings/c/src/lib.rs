@@ -5,7 +5,7 @@
 compile_error!("The Payjar C ABI requires panic=unwind");
 
 use payjar::{ExecutionResult, HostPackages, Payjar, PayjarConfig, PayjarError, PayjarErrorKind};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
@@ -20,6 +20,33 @@ const INTERNAL: i32 = 7;
 const INVALID_ARGUMENT: i32 = 8;
 
 pub struct Engine(Payjar);
+
+const MAX_SOURCE: usize = 1024 * 1024;
+
+// Only the creating thread owns a registered engine. Acquire a lease before
+// creating any Rust reference, including during callback-induced reentry.
+thread_local! {
+    static ENGINES: RefCell<BTreeMap<usize, bool>> = const { RefCell::new(BTreeMap::new()) };
+}
+struct EngineLease(usize);
+impl EngineLease {
+    fn acquire(engine: *mut Engine) -> Option<Self> {
+        ENGINES.with(|engines| {
+            let mut engines = engines.borrow_mut();
+            let busy = engines.get_mut(&(engine as usize))?;
+            if *busy { return None; }
+            *busy = true;
+            Some(Self(engine as usize))
+        })
+    }
+}
+impl Drop for EngineLease {
+    fn drop(&mut self) {
+        ENGINES.with(|engines| {
+            if let Some(busy) = engines.borrow_mut().get_mut(&self.0) { *busy = false; }
+        });
+    }
+}
 
 pub struct ResultHandle {
     kind: i32,
@@ -73,15 +100,25 @@ pub extern "C" fn pj_version() -> Bytes { Bytes::from_str(Payjar::version()) }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn pj_engine_new() -> *mut Engine {
-    catch_unwind(AssertUnwindSafe(|| Box::into_raw(Box::new(Engine(Payjar::new())))))
-        .unwrap_or(ptr::null_mut())
+    catch_unwind(AssertUnwindSafe(|| {
+        let engine = Box::new(Engine(Payjar::new()));
+        let pointer = Box::into_raw(engine);
+        ENGINES.with(|engines| { engines.borrow_mut().insert(pointer as usize, false); });
+        pointer
+    })).unwrap_or(ptr::null_mut())
 }
 
 /// # Safety
 /// engine must be null or a live, exclusively owned engine pointer on its creating thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pj_engine_free(engine: *mut Engine) {
-    if !engine.is_null() {
+    let removed = ENGINES.with(|engines| {
+        let mut engines = engines.borrow_mut();
+        if engines.get(&(engine as usize)) != Some(&false) { return false; }
+        engines.remove(&(engine as usize));
+        true
+    });
+    if removed {
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(engine) })));
     }
 }
@@ -90,6 +127,7 @@ pub unsafe extern "C" fn pj_engine_free(engine: *mut Engine) {
 /// The engine must be live and exclusively accessible on its creating thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pj_engine_reset(engine: *mut Engine) -> i32 {
+    let Some(_lease) = EngineLease::acquire(engine) else { return INVALID_ARGUMENT; };
     let Some(engine) = (unsafe { engine.as_mut() }) else { return INVALID_ARGUMENT; };
     catch_unwind(AssertUnwindSafe(|| engine.0.reset())).map(|_| OK).unwrap_or(INTERNAL)
 }
@@ -99,7 +137,9 @@ pub unsafe extern "C" fn pj_engine_reset(engine: *mut Engine) -> i32 {
 /// of the given length, or null with zero length to disable input.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pj_engine_configure(engine: *mut Engine, debug: u8, input: *const u8, len: usize) -> i32 {
+    let Some(_lease) = EngineLease::acquire(engine) else { return INVALID_ARGUMENT; };
     let Some(engine) = (unsafe { engine.as_mut() }) else { return INVALID_ARGUMENT; };
+    if len > MAX_SOURCE { return INVALID_ARGUMENT; }
     let Ok(input_text) = (unsafe { text(input, len) }) else { return INVALID_ARGUMENT; };
     catch_unwind(AssertUnwindSafe(|| {
         let mut config = PayjarConfig::new().debug(debug != 0);
@@ -113,6 +153,7 @@ pub unsafe extern "C" fn pj_engine_configure(engine: *mut Engine, debug: u8, inp
 /// A nonzero enabled value uses the supplied budget; zero disables accounting.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pj_engine_set_step_limit(engine: *mut Engine, enabled: u8, steps: u64) -> i32 {
+    let Some(_lease) = EngineLease::acquire(engine) else { return INVALID_ARGUMENT; };
     let Some(engine) = (unsafe { engine.as_mut() }) else { return INVALID_ARGUMENT; };
     catch_unwind(AssertUnwindSafe(|| engine.0.set_step_limit((enabled != 0).then_some(steps))))
         .map(|_| OK).unwrap_or(INTERNAL)
@@ -124,9 +165,13 @@ pub unsafe extern "C" fn pj_engine_set_step_limit(engine: *mut Engine, enabled: 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pj_run(engine: *mut Engine, source: *const u8, len: usize, statements: u8) -> *mut ResultHandle {
     guarded_result(|| {
+        let Some(_lease) = EngineLease::acquire(engine) else {
+            return ResultHandle::error(INVALID_ARGUMENT, "engine is null, active, or not owned by this thread");
+        };
         let Some(engine) = (unsafe { engine.as_mut() }) else {
             return ResultHandle::error(INVALID_ARGUMENT, "null engine");
         };
+        if len > MAX_SOURCE { return ResultHandle::error(INVALID_ARGUMENT, "source exceeds size limit"); }
         let source = match unsafe { text(source, len) } {
             Ok(source) => source,
             Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
@@ -162,9 +207,13 @@ fn execution_result(execution: Result<ExecutionResult, PayjarError>) -> ResultHa
 pub unsafe extern "C" fn pj_run_workspace(engine: *mut Engine, entry: *const u8, entry_len: usize,
     files_json: *const u8, files_len: usize) -> *mut ResultHandle {
     guarded_result(|| {
+        let Some(_lease) = EngineLease::acquire(engine) else {
+            return ResultHandle::error(INVALID_ARGUMENT, "engine is null, active, or not owned by this thread");
+        };
         let Some(engine) = (unsafe { engine.as_mut() }) else {
             return ResultHandle::error(INVALID_ARGUMENT, "null engine");
         };
+        if entry_len > 1024 { return ResultHandle::error(INVALID_ARGUMENT, "entry path exceeds size limit"); }
         let entry = match unsafe { text(entry, entry_len) } {
             Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
         };
@@ -202,6 +251,9 @@ pub unsafe extern "C" fn pj_run_with_host(
     callback: Option<HostCallback>, context: *mut std::ffi::c_void,
 ) -> *mut ResultHandle {
     guarded_result(|| {
+        let Some(_lease) = EngineLease::acquire(engine) else {
+            return ResultHandle::error(INVALID_ARGUMENT, "engine is null, active, or not owned by this thread");
+        };
         let Some(engine) = (unsafe { engine.as_mut() }) else {
             return ResultHandle::error(INVALID_ARGUMENT, "null engine");
         };
@@ -211,6 +263,7 @@ pub unsafe extern "C" fn pj_run_with_host(
         if allowed_len > 1024 * 1024 {
             return ResultHandle::error(INVALID_ARGUMENT, "host allowlist exceeds size limit");
         }
+        if source_len > MAX_SOURCE { return ResultHandle::error(INVALID_ARGUMENT, "source exceeds size limit"); }
         let source = match unsafe { text(source, source_len) } {
             Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
         };

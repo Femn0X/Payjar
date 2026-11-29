@@ -42,3 +42,5 @@ No release tags, GitHub Releases or registry packages were created by this PR.
 ## Scope boundary
 
 PJC command-line redesign and PJPM UX/registry redesign are deferred to separate follow-up PRs. This SDK PR retains their existing behavior except for the additive portable workspace export and release safeguards already documented. Do not equate passing integration tests with an independent security audit.
+
+A focused security pass addressed C callback reentry/free, host bridge text amplification, and native HTTP header bounds. Remaining risks include caller-supplied FFI memory validity, legacy MD5 compatibility, native process-wide environment mutation, trusted CLI network/shell/filesystem capabilities, package cache integrity and incomplete resource isolation. Perch findings remain open pending disposition; this is not an independent security audit.
