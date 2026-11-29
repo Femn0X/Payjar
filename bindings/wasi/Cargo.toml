@@ -1,0 +1,13 @@
+[package]
+name = "payjar-wasi"
+version = "1.5.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+payjar = { package = "Payjar", path = "../..", default-features = false }
+
+[profile.release]
+panic = "unwind"
+lto = true
+opt-level = "s"
