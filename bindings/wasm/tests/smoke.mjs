@@ -41,6 +41,11 @@ export function smoke(PayjarEngine, exampleSource) {
     output(engine.runStatements('println(x);'), '42\n');
     engine.configure(false, 'hello\n');
     output(engine.runStatements('let answer:String = readln("input: "); println(answer);'), 'input: hello\n');
+    output(engine.runWorkspace('main.pj', JSON.stringify({
+      'main.pj': 'import "lib/helper.pj"; public class main(@self) { println(double(21)); }',
+      'lib/helper.pj': 'func double(n:Int) -> Int { return n*2; }',
+    })), '42\n');
+    fails(() => engine.runWorkspace('main.pj', JSON.stringify({'main.pj': 'import "../bad.pj"; public class main(@self) {}'})), 'unsupported');
     engine.reset();
     const resetResult = engine.runStatements('println(x);');
     try {

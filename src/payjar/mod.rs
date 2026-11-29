@@ -1006,6 +1006,8 @@ fn run_catching(env: &mut Env, program: &AstNode) -> Result<(), String> {
 // PACKAGE SYSTEM
 // ============================================================
 
+mod workspace;
+
 fn detect_package(tokens: &[Token]) -> Option<String> {
     if tokens.len() >= 3
         && tokens[0].typ == TokenType::Package

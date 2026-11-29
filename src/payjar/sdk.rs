@@ -3,6 +3,8 @@
 //! panic hooks. Portable Result-based propagation is a later migration.
 use super::{collect_imports, detect_package, load_builtin_package, run, tokenize, Env, Parser, BUILTIN_MODULE_NAMES};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use super::workspace;
 use std::fmt;
 use std::path::Path;
 use std::rc::Rc;
@@ -92,7 +94,7 @@ pub(super) fn emit(stderr: bool, args: fmt::Arguments<'_>, newline: bool) {
         std::print!("{}", args);
     }
 }
-fn abort(kind: PayjarErrorKind, message: String) -> ! {
+pub(super) fn abort(kind: PayjarErrorKind, message: String) -> ! {
     // resume_unwind avoids invoking or changing the host's panic hook.
     std::panic::resume_unwind(Box::new(Abort { kind, message }))
 }
@@ -146,7 +148,7 @@ pub(super) fn unavailable(operation: &str) -> ! {
     fail(message)
 }
 
-fn stage(kind: PayjarErrorKind) {
+pub(super) fn stage(kind: PayjarErrorKind) {
     CAPTURE.with(|slot| slot.borrow_mut().as_mut().expect("active capture").stage = kind);
 }
 
@@ -180,10 +182,24 @@ impl Payjar {
     /// result contains only that run's output. Local/package imports and
     /// host-facing operations are currently rejected explicitly.
     pub fn run(&mut self, source: &str) -> Result<ExecutionResult, PayjarError> {
-        self.execute(source, false)
+        self.execute(source, false, None)
     }
 
-    fn execute(&mut self, source: &str, statements: bool) -> Result<ExecutionResult, PayjarError> {
+    /// Execute an entry point from a host-owned, in-memory workspace.
+    /// No filesystem access, installation, or network resolution is granted.
+    /// Paths use '/' separators and are relative to the workspace root.
+    pub fn run_workspace(&mut self, entry: &str, files: &BTreeMap<String, String>) -> Result<ExecutionResult, PayjarError> {
+        let entry = workspace::canonical_entry(entry).map_err(|message| PayjarError {
+            kind: PayjarErrorKind::Unsupported, message, output: ExecutionResult::default(),
+        })?;
+        let source = files.get(&entry).ok_or_else(|| PayjarError {
+            kind: PayjarErrorKind::Unsupported,
+            message: format!("Import Error: missing entry {entry}"), output: ExecutionResult::default(),
+        })?;
+        self.execute(source, false, Some((&entry, files)))
+    }
+
+    fn execute(&mut self, source: &str, statements: bool, workspace_files: Option<(&str, &BTreeMap<String, String>)>) -> Result<ExecutionResult, PayjarError> {
         if active() {
             return Err(PayjarError { kind: PayjarErrorKind::Internal,
                 message: "Nested embedded executions on one thread are unsupported".into(),
@@ -211,14 +227,20 @@ impl Payjar {
             let program = if statements { parser.parse_statements() } else { parser.parse_program() };
             if self.config.debug { emit(true, format_args!("=== Parse OK ==="), true); }
             stage(PayjarErrorKind::Runtime);
-            for (name, _) in &imports {
-                if !BUILTIN_MODULE_NAMES.contains(&name.as_str()) {
-                    abort(PayjarErrorKind::Unsupported, format!("Package import {name} is unavailable in the restricted native SDK"));
+            if let Some((entry, files)) = workspace_files {
+                let plan = workspace::resolve(entry, files, imports);
+                stage(PayjarErrorKind::Runtime);
+                workspace::install(&mut self.env, plan);
+            } else {
+                for (name, _) in &imports {
+                    if !BUILTIN_MODULE_NAMES.contains(&name.as_str()) {
+                        abort(PayjarErrorKind::Unsupported, format!("Package import {name} is unavailable in the restricted native SDK"));
+                    }
                 }
-            }
-            for (name, alias) in imports {
-                if !load_builtin_package(&mut self.env, &name, alias.as_deref(), false) {
-                    abort(PayjarErrorKind::Unsupported, format!("Package import {name} is unavailable"));
+                for (name, alias) in imports {
+                    if !load_builtin_package(&mut self.env, &name, alias.as_deref(), false) {
+                        abort(PayjarErrorKind::Unsupported, format!("Package import {name} is unavailable"));
+                    }
                 }
             }
             run(&mut self.env, &program);
@@ -246,7 +268,7 @@ impl Payjar {
     /// Parses and runs a statement fragment without requiring a main class.
     /// Use [Self::run] for complete files and top-level imports.
     pub fn run_statements(&mut self, statements: &str) -> Result<ExecutionResult, PayjarError> {
-        self.execute(statements, true)
+        self.execute(statements, true, None)
     }
     /// Reads a file selected by the Rust host and executes it as a complete program.
     /// This does not grant filesystem access to Payjar code or invoke pjpm.

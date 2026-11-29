@@ -22,9 +22,9 @@ export function wrapEngine(NativeEngine, options = {}) {
     if (!engine) throw new Error('Payjar engine is disposed');
     return engine;
   }
-  function execute(method, source) {
+  function execute(method, ...args) {
     try {
-      const result = open()[method](source);
+      const result = open()[method](...args);
       try {
         return { stdout: result.stdout, stderr: result.stderr };
       } finally {
@@ -38,6 +38,7 @@ export function wrapEngine(NativeEngine, options = {}) {
     version: NativeEngine.version(),
     run(source) { return execute('run', source); },
     runStatements(source) { return execute('runStatements', source); },
+    runWorkspace(entry, files) { return execute('runWorkspace', entry, JSON.stringify(files)); },
     configure(options = {}) { open().configure(options.debug ?? false, options.input); },
     reset() { open().reset(); },
     dispose() {

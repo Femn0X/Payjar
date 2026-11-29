@@ -23,6 +23,7 @@ export interface PayjarEngine {
   readonly version: string;
   run(source: string): ExecutionResult;
   runStatements(source: string): ExecutionResult;
+  runWorkspace(entry: string, files: Readonly<Record<string, string>>): ExecutionResult;
   configure(options?: EngineOptions): void;
   reset(): void;
   dispose(): void;

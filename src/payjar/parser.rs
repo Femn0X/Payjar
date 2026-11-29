@@ -79,6 +79,20 @@ impl Parser {
         }
     }
     pub fn parse_program(&mut self) -> AstNode {
+        self.parse_declarations(true)
+    }
+
+    /// Parse imported workspace definitions without an executable entry point.
+    pub(crate) fn parse_workspace_library(&mut self) -> AstNode {
+        if self.cur().typ == TokenType::Package {
+            self.advance();
+            self.eat(TokenType::Identifier);
+            self.eat(TokenType::Semicolon);
+        }
+        self.parse_declarations(false)
+    }
+
+    fn parse_declarations(&mut self, require_main: bool) -> AstNode {
         let mut prog = AstNode::new(NodeType::MainDef);
         let mut found_main = false;
         loop {
@@ -108,6 +122,7 @@ impl Parser {
                 TokenType::Public if self.peek(1).typ == TokenType::Class
                     && self.peek(2).typ == TokenType::Main =>
                 {
+                    if !require_main { super::sdk::fail("Import Error: library files cannot declare main".into()); }
                     if found_main {
                         super::sdk::fail(format!("Syntax Error: only one 'public class main(@self){{...}}' is allowed per file"));
                     }
@@ -151,7 +166,7 @@ impl Parser {
                 }
             }
         }
-        if !found_main {
+        if require_main && !found_main {
             super::sdk::fail(format!("Syntax Error: no 'public class main(@self){{...}}' entry point found in file"));
         }
         prog
@@ -160,11 +175,14 @@ impl Parser {
     fn parse_import(&mut self) -> AstNode {
         self.eat(TokenType::Import);
         let pack = self.cur().value.clone();
+        if !matches!(self.cur().typ, TokenType::Identifier | TokenType::StringLiteral) {
+            super::sdk::fail("Syntax Error: expected package name or quoted import path".into());
+        }
         self.advance();
         let alias = if self.cur().typ == TokenType::As {
             self.eat(TokenType::As);
             let a = self.cur().value.clone();
-            self.advance();
+            self.eat(TokenType::Identifier);
             Some(a)
         } else {
             None

@@ -86,6 +86,17 @@ impl PayjarEngine {
         }).map_err(js_error)
     }
 
+    /// Run an in-memory workspace. JSON is only the transport for a string map.
+    #[wasm_bindgen(js_name = runWorkspace)]
+    pub fn run_workspace(&mut self, entry: &str, files_json: &str) -> Result<ExecutionResult, JsValue> {
+        let files = serde_json::from_str::<std::collections::BTreeMap<String, String>>(files_json)
+            .map_err(|error| js_error(PayjarError { kind: PayjarErrorKind::Unsupported,
+                message: format!("Invalid workspace: {error}"), output: Default::default() }))?;
+        self.engine.0.run_workspace(entry, &files).map(|result| ExecutionResult {
+            stdout: result.stdout, stderr: result.stderr,
+        }).map_err(js_error)
+    }
+
     /// Configure future runs without discarding variables or functions.
     pub fn configure(&mut self, debug: Option<bool>, input: Option<String>) {
         self.engine.0.set_config(config(debug, input));

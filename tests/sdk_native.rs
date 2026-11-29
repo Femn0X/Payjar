@@ -185,3 +185,33 @@ fn integer_sum_and_byte_encoding_validate_boundaries() {
     assert_eq!(error.kind, PayjarErrorKind::Runtime);
     assert_eq!(engine.run_statements("println(base64.encodeBytes([65]));").unwrap().stdout, "QQ==\n");
 }
+
+#[test]
+fn virtual_workspace_resolves_relative_and_folder_packages() {
+    let files = std::collections::BTreeMap::from([
+        ("main.pj".into(), r#"import "lib/helper.pj"; import calc as c; public class main(@self) { println(double(21)); println(c.square(6)); }"#.into()),
+        ("lib/helper.pj".into(), r#"import "../shared/value.pj"; func double(n:Int) -> Int { return n * factor(); }"#.into()),
+        ("shared/value.pj".into(), "func factor() -> Int { return 2; }".into()),
+        ("calc/init.pj".into(), "package calc; func square(n:Int) -> Int { return n*n; }".into()),
+    ]);
+    let mut engine = Payjar::new();
+    assert_eq!(engine.run_workspace("main.pj", &files).unwrap().stdout, "42\n36\n");
+    assert_eq!(engine.run("import calc; public class main(@self) {}").unwrap_err().kind, PayjarErrorKind::Unsupported);
+}
+
+#[test]
+fn virtual_workspace_rejects_missing_cycles_and_root_escape() {
+    use std::collections::BTreeMap;
+    let mut engine = Payjar::new();
+    for (request, diagnostic) in [("missing.pj", "cannot find"), ("../outside.pj", "escapes"), ("other.pj", "circular")] {
+        let files = BTreeMap::from([
+            ("main.pj".into(), format!("import \"{request}\"; public class main(@self) {{ println(1); }}")),
+            ("other.pj".into(), "import \"main.pj\"; func f() -> Int { return 1; }".into()),
+        ]);
+        let error = engine.run_workspace("main.pj", &files).unwrap_err();
+        assert_eq!(error.kind, PayjarErrorKind::Unsupported);
+        assert!(error.message.contains(diagnostic), "{}", error.message);
+        assert!(error.output.stdout.is_empty());
+    }
+    assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
+}
