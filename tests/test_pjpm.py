@@ -316,5 +316,72 @@ class ManifestTests(unittest.TestCase):
                 os.chdir(cwd)
 
 
+
+class PortableWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+        Path("src").mkdir()
+        Path("src/main.pj").write_text('import Demo; public class main(@self) { println(answer()); }', encoding="utf-8")
+
+    def install(self, language="payjar"):
+        record = {"name":"Demo", "version":"1.0.0", "commit":"a"*40, "path":"Demo", "sha256":"b"*64, "registry":pjpm.REGISTRY}
+        folder = Path(".pjpm/packages/Demo/1.0.0")
+        folder.mkdir(parents=True)
+        (folder / ".pjpm-source.json").write_text(json.dumps(record), encoding="utf-8")
+        (folder / "pjpackage.toml").write_text(f'[package]\nschema=2\nname="Demo"\nversion="1.0.0"\nlanguage="{language}"\n', encoding="utf-8")
+        (folder / "init.pj").write_text("package Demo; func answer() -> Int { return 42; }", encoding="utf-8")
+        Path("pjpm.lock").write_text(json.dumps({"lock_version":1, "packages":[record], "project_dependencies":{"Demo":"1.0.0"}}), encoding="utf-8")
+        Path("config.toml").write_text('[dependencies]\nDemo="1.0.0"\n', encoding="utf-8")
+        return folder
+
+    def test_locked_export_is_offline_and_deterministic(self):
+        self.install()
+        Path("secret.txt").write_text("not source")
+        Path(".hidden").mkdir()
+        Path(".hidden/private.pj").write_text("not included")
+        with patch.object(pjpm, "http", side_effect=AssertionError("network")), patch.object(pjpm, "run_vector", side_effect=AssertionError("adapter")):
+            bundle = pjpm.export_workspace("src/main.pj")
+            self.assertEqual(list(bundle["files"]), ["Demo/init.pj", "src/main.pj"])
+            self.assertEqual(bundle["entry"], "src/main.pj")
+            self.assertEqual(bundle, pjpm.export_workspace("src/main.pj"))
+            pjpm.cmd_export_workspace(argparse.Namespace(entry="src/main.pj", output="workspace.json"))
+            self.assertEqual(json.loads(Path("workspace.json").read_text()), bundle)
+            with self.assertRaises(FileExistsError):
+                pjpm.cmd_export_workspace(argparse.Namespace(entry="src/main.pj", output="workspace.json"))
+
+    def test_local_source_has_priority(self):
+        self.install()
+        Path("Demo").mkdir()
+        Path("Demo/init.pj").write_text("package Demo; func answer() -> Int { return 7; }")
+        # A stale remote lock is ignored for a local source.
+        self.assertIn("return 7", pjpm.export_workspace("src/main.pj")["files"]["Demo/init.pj"])
+
+    def test_foreign_language_and_stale_lock_rejected(self):
+        folder = self.install(language="python")
+        with self.assertRaisesRegex(pjpm.PjpmError, "runtime adapter"):
+            pjpm.export_workspace("src/main.pj")
+        (folder / ".pjpm-source.json").write_text("{}")
+        with self.assertRaisesRegex(pjpm.PjpmError, "run pjpm sync"):
+            pjpm.export_workspace("src/main.pj")
+
+    def test_invalid_entries_and_missing_lock(self):
+        for entry in ("../src/main.pj", "/src/main.pj", "C:/main.pj", "src//main.pj"):
+            with self.subTest(entry=entry), self.assertRaises(pjpm.PjpmError):
+                pjpm.export_workspace(entry)
+        Path("config.toml").write_text('[dependencies]\nDemo="1.0.0"\n')
+        with self.assertRaisesRegex(pjpm.PjpmError, "run pjpm sync"):
+            pjpm.export_workspace("src/main.pj")
+
+    @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
+    def test_source_symlink_rejected(self):
+        Path("src/linked.pj").symlink_to("main.pj")
+        with self.assertRaisesRegex(pjpm.PjpmError, "not a regular"):
+            pjpm.export_workspace("src/main.pj")
+
+
 if __name__ == "__main__":
     unittest.main()

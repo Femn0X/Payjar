@@ -706,6 +706,132 @@ def cmd_pack(args):
     digest=hashlib.sha256(out.read_bytes()).hexdigest()
     print(f"created {out} sha256:{digest}")
 
+# The bundle is a source snapshot, not an installer or executable archive.
+WORKSPACE_MAX_FILES = 512
+WORKSPACE_MAX_BYTES = 8 * 1024 * 1024
+WORKSPACE_MAX_SOURCE = 1024 * 1024
+WORKSPACE_SKIP = {".git", ".pjpm", "target", "node_modules", "__pycache__", "dist", "build"}
+
+
+def workspace_path(value):
+    if not isinstance(value, str) or not value or "\\" in value or ":" in value:
+        raise PjpmError(f"invalid workspace path: {value!r}")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value) or any(
+        part in ("", ".", "..") for part in value.split("/")
+    ):
+        raise PjpmError(f"invalid workspace path: {value!r}")
+    return value
+
+
+def workspace_sources(root):
+    """Enumerate regular .pj files, without following symbolic links."""
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        folder = Path(directory)
+        dirs[:] = sorted(name for name in dirs
+                         if not name.startswith(".") and name not in WORKSPACE_SKIP
+                         and not (folder / name).is_symlink())
+        for name in sorted(names):
+            if name.startswith(".") or not name.endswith(".pj"):
+                continue
+            source = folder / name
+            if source.is_symlink() or not source.is_file():
+                raise PjpmError(f"not a regular Payjar source file: {source}")
+            yield workspace_path(source.relative_to(root).as_posix()), source
+
+
+def locked_workspace_packages(root, lock):
+    """Select exact installed versions. Never invoke a package adapter."""
+    records = lock.get("packages", [])
+    if not records:
+        return
+    if lock.get("lock_version") != 1:
+        raise PjpmError("unsupported pjpm.lock version; run pjpm sync")
+    seen = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise PjpmError("invalid package record in pjpm.lock")
+        name, version = record.get("name"), record.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            raise PjpmError("locked package needs a name and version")
+        safe_name(name)
+        safe_version(version)
+        if name in seen:
+            raise PjpmError(f"duplicate locked package: {name}")
+        seen.add(name)
+        # Match native local-package priority.
+        if (root / name / "init.pj").is_file() and not (root / name).is_symlink():
+            continue
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise PjpmError(f"{name}: portable import requires an identifier package name")
+        installed = root / ".pjpm" / "packages" / name / version
+        for parent in (root / ".pjpm", root / ".pjpm/packages", installed.parent, installed):
+            if parent.is_symlink():
+                raise PjpmError(f"unsafe package cache directory: {parent}")
+        marker = installed / ".pjpm-source.json"
+        if marker.is_symlink() or not marker.is_file():
+            raise PjpmError(f"{name}@{version}: missing source marker; run pjpm sync")
+        if json.loads(marker.read_text(encoding="utf-8")) != record:
+            raise PjpmError(f"{name}@{version}: source marker differs from lock; run pjpm sync")
+        for manifest_file in (MANIFEST, LEGACY, "init.pj"):
+            if (installed / manifest_file).is_symlink():
+                raise PjpmError(f"{name}: unsafe linked package manifest or entry")
+        manifest = load_manifest(installed)
+        if manifest["language"] != "payjar":
+            raise PjpmError(f"{name}@{version}: {manifest['language']} requires a runtime adapter; cannot export as Payjar source")
+        if manifest["format"] == "v2" and (manifest["name"] != name or manifest["version"] != version):
+            raise PjpmError(f"{name}@{version}: installed manifest does not match lock")
+        if not (installed / "init.pj").is_file():
+            raise PjpmError(f"{name}@{version}: portable package requires init.pj")
+        yield name, installed
+
+
+def export_workspace(entry):
+    """Export project and locked Payjar sources using the IDE's workspace shape."""
+    entry = workspace_path(entry)
+    root = Path.cwd()
+    files = {}
+    total = 0
+
+    def add(path, source):
+        nonlocal total
+        if path in files:
+            raise PjpmError(f"workspace path collision: {path}")
+        if len(files) >= WORKSPACE_MAX_FILES:
+            raise PjpmError("workspace exceeds 512 source files")
+        with source.open("rb") as stream:
+            raw = stream.read(WORKSPACE_MAX_SOURCE + 1)
+        if len(raw) > WORKSPACE_MAX_SOURCE:
+            raise PjpmError(f"workspace source exceeds 1 MiB: {path}")
+        total += len(raw)
+        if total > WORKSPACE_MAX_BYTES:
+            raise PjpmError("workspace exceeds 8 MiB of source")
+        files[path] = raw.decode("utf-8")
+
+    for path, source in workspace_sources(root):
+        add(path, source)
+    if entry not in files:
+        raise PjpmError(f"entry is not a regular project .pj source: {entry}")
+    lock = read_lock()
+    if any((root / filename).is_file() for filename in (MANIFEST, LEGACY, "config.toml", "init.pj")):
+        requirements = remote_dependencies(project_dependencies())
+        if requirements and not packages_ready(requirements):
+            raise PjpmError("locked dependencies are not ready; run pjpm sync explicitly first")
+    for name, installed in locked_workspace_packages(root, lock):
+        for path, source in workspace_sources(installed):
+            add(f"{name}/{path}", source)
+    return {"schema": 1, "name": root.name, "entry": entry, "files": dict(sorted(files.items()))}
+
+
+def cmd_export_workspace(args):
+    bundle = export_workspace(args.entry)
+    output = Path(args.output)
+    # Exclusive creation avoids overwriting existing project files or symlinks.
+    with output.open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(bundle, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+    print(f"exported {len(bundle['files'])} Payjar source files -> {output}")
+
+
 def main():
     ap=argparse.ArgumentParser(prog="pjpm",description="Payjar universal package manager")
     ap.add_argument("--version",action="version",version=f"pjpm {VERSION}")
@@ -725,6 +851,7 @@ def main():
     p=sub.add_parser("run"); p.add_argument("args",nargs=argparse.REMAINDER); p.set_defaults(fn=cmd_run)
     p=sub.add_parser("doctor"); p.set_defaults(fn=cmd_doctor)
     p=sub.add_parser("pack"); p.set_defaults(fn=cmd_pack)
+    p=sub.add_parser("export-workspace", help="Export installed Payjar sources as an offline IDE/SDK workspace"); p.add_argument("entry"); p.add_argument("-o", "--output", required=True); p.set_defaults(fn=cmd_export_workspace)
     args=ap.parse_args()
     try: args.fn(args)
     except (PjpmError,OSError,ValueError) as e: print(f"pjpm: error: {e}",file=sys.stderr); return 1

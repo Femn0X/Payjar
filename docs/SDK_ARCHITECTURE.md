@@ -115,3 +115,7 @@ The existing editor now calls the packaged Rust WASM SDK from a dedicated worker
 ### IDE cancellation test correction
 
 At 0033643 the Rust WASM build and Vite production build succeeded. Chromium reached the cancellation test after passing workspace, input and precision checks, but the test supplied `while 1 { pass; }`, which violates the Rust parser's parenthesized loop grammar. The test now first executes a finite loop, then runs `while (1) {}` and waits for a real worker-ready execution notification before clicking Stop. No test is skipped and no interpreter grammar or timeout is weakened. The updated CI run must verify the correction.
+
+## pjpm offline source export
+
+`pjpm export-workspace src/main.pj -o workspace.json` snapshots project .pj files and exact locked, already-installed Payjar packages under virtual `name/init.pj` paths. It does not install, execute build adapters, or access the network. Cache source markers must match the lock; this validates recorded identity, not the integrity of every extracted file. Local packages take precedence. Foreign-language packages fail explicitly, rather than pretending their source can be evaluated by Payjar. Source count/size limits, path validation, symlink rejection for sources, and exclusive output creation reduce accidental export risks. Review the bundle before sharing, since it includes project source code.
