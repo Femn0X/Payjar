@@ -480,5 +480,66 @@ class ProjectWorkflowTests(unittest.TestCase):
         self.assertEqual(pjpm.make_parser().parse_args(["uninstall", "demo"]).fn, pjpm.cmd_remove)
 
 
+
+class DependencyLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+        Path("pjpackage.toml").write_text('[package]\nschema=2\nname="demo"\nversion="1.0.0"\nlanguage="payjar"\n[dependencies]\nalpha="1.0.0"\n[runtime]\nalpha="preserve this"\n')
+        self.alpha = release("alpha", "1.0.0", commit="a"*40)
+        self.beta = release("beta", "1.0.0", {"alpha":"1.0.0"}, commit="b"*40)
+        self.record = {"name":"alpha","version":"1.0.0","commit":"a"*40,
+                       "path":"alpha","sha256":"c"*64,"registry":pjpm.REGISTRY}
+        pjpm.lock_write([self.record], replace_all=True, requirements={"alpha":"1.0.0"})
+
+    def test_scoped_edit_preserves_unrelated_key(self):
+        text = Path("pjpackage.toml").read_text()
+        changed = pjpm.edit_dependency(text, "alpha", None)
+        import tomllib
+        self.assertEqual(tomllib.loads(changed)["runtime"]["alpha"], "preserve this")
+        self.assertEqual(tomllib.loads(changed)["dependencies"], {})
+        changed = pjpm.edit_dependency(changed, "new.name", "^1.0.0")
+        self.assertEqual(tomllib.loads(changed)["dependencies"], {"new.name":"^1.0.0"})
+
+    def test_add_and_remove_preserve_transitive_pin_and_cache(self):
+        def fake_install(meta, expected_sha256=None):
+            if meta["name"] == "alpha":
+                self.assertEqual(expected_sha256, "c"*64)
+                return self.record
+            return {"name":"beta","version":"1.0.0","commit":"b"*40",
+                    "path":"beta","sha256":"d"*64,"registry":pjpm.REGISTRY}
+        cache = Path(".pjpm/packages/alpha/1.0.0")
+        cache.mkdir(parents=True)
+        (cache / "init.pj").write_text("package alpha;")
+        with patch.object(pjpm, "registry_candidates", side_effect=lambda n: [self.alpha if n=="alpha" else self.beta]), \
+             patch.object(pjpm, "read_registry_manifest", side_effect=lambda n, ref, path: self.alpha if n=="alpha" else self.beta), \
+             patch.object(pjpm, "install_package", side_effect=fake_install):
+            pjpm.cmd_add(argparse.Namespace(package="beta@1.0.0"))
+            pjpm.cmd_remove(argparse.Namespace(package="alpha"))
+        self.assertEqual(pjpm.load_manifest()["dependencies"], {"beta":"1.0.0"})
+        self.assertEqual(set(pjpm.locked_records()), {"alpha","beta"})
+        self.assertTrue((cache / "init.pj").is_file())
+        self.assertEqual(pjpm.read_lock()["project_dependencies"], {"beta":"1.0.0"})
+
+    def test_failed_install_keeps_metadata(self):
+        old_manifest = Path("pjpackage.toml").read_bytes()
+        old_lock = Path("pjpm.lock").read_bytes()
+        with patch.object(pjpm, "install_graph", side_effect=pjpm.PjpmError("download failed")):
+            with self.assertRaisesRegex(pjpm.PjpmError, "download failed"):
+                pjpm.cmd_add(argparse.Namespace(package="beta"))
+        self.assertEqual(Path("pjpackage.toml").read_bytes(), old_manifest)
+        self.assertEqual(Path("pjpm.lock").read_bytes(), old_lock)
+
+    def test_failed_lock_write_restores_manifest(self):
+        old_manifest = Path("pjpackage.toml").read_bytes()
+        with patch.object(pjpm, "install_graph", return_value=[]), patch.object(pjpm, "lock_write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                pjpm.cmd_remove(argparse.Namespace(package="alpha"))
+        self.assertEqual(Path("pjpackage.toml").read_bytes(), old_manifest)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -239,11 +239,11 @@ def version_ok(version, constraint):
             return False
     return True
 
-def project_dependencies():
+def project_dependencies(manifest_dependencies=None):
     """Merge project v2 dependencies with config.toml [dependencies]."""
     dependencies = {}
     if Path(MANIFEST).is_file() or Path(LEGACY).is_file() or Path("init.pj").is_file():
-        dependencies.update(load_manifest()["dependencies"])
+        dependencies.update(load_manifest()["dependencies"] if manifest_dependencies is None else manifest_dependencies)
     config = Path("config.toml")
     if config.is_file():
         try:
@@ -260,6 +260,10 @@ def project_dependencies():
             if name in dependencies and dependencies[name] != constraint:
                 constraint = f"{dependencies[name]},{constraint}"
             dependencies[name] = constraint
+    for name, constraint in dependencies.items():
+        safe_name(name)
+        if not isinstance(constraint, str) or not constraint.strip():
+            raise PjpmError(f"{name}: expected a nonempty version constraint string")
     if not dependencies and not (Path(MANIFEST).exists() or Path(LEGACY).exists()
                                  or Path("init.pj").exists() or config.is_file()):
         raise PjpmError("no project manifest or config.toml found in the current directory")
@@ -288,10 +292,13 @@ def read_lock():
 def packages_ready(requirements):
     """No network is needed if the exact dependency set and cached packages match the lock."""
     lock = read_lock()
-    if lock.get("project_dependencies") != requirements:
+    if lock.get("lock_version") != 1 or lock.get("project_dependencies") != requirements:
         return False
     records = lock.get("packages", [])
-    pinned = {item["name"]: item for item in records if isinstance(item, dict) and "name" in item}
+    try:
+        pinned = locked_records()
+    except (PjpmError, TypeError, ValueError):
+        return False
     if any(name not in pinned or not version_ok(pinned[name].get("version", ""), constraint)
            for name, constraint in requirements.items()):
         return False
@@ -317,19 +324,79 @@ def packages_ready(requirements):
     return True
 
 
+def atomic_write(path, text):
+    """Replace one metadata file atomically, never following an existing link."""
+    path = Path(path)
+    if path.is_symlink():
+        raise PjpmError(f"refusing to replace linked metadata: {path}")
+    mode = path.stat().st_mode & 0o777 if path.exists() else None
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
+    temp = Path(temporary)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if mode is not None:
+            temp.chmod(mode)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def edit_dependency(text, name, constraint):
+    """Edit a simple dependencies table while preserving other TOML sections."""
+    original = tomllib.loads(text)
+    expected = dict(original.get("dependencies", {}))
+    if constraint is None:
+        expected.pop(name, None)
+    else:
+        expected[name] = constraint
+    lines = text.splitlines(keepends=True)
+    table_start = next((i for i, line in enumerate(lines)
+                        if re.fullmatch(r"\s*\[dependencies\]\s*(?:#.*)?", line.rstrip("\r\n"))), None)
+    if table_start is None:
+        if original.get("dependencies") is not None:
+            raise PjpmError("edit requires a regular [dependencies] table; inline or dotted tables must be edited manually")
+        lines.extend(["\n[dependencies]\n"])
+        table_start = len(lines) - 1
+    table_end = next((i for i in range(table_start + 1, len(lines))
+                      if lines[i].lstrip().startswith("[")), len(lines))
+    target = None
+    for i in range(table_start + 1, table_end):
+        try:
+            assignment = tomllib.loads(lines[i])
+        except tomllib.TOMLDecodeError:
+            continue
+        if name in assignment:
+            target = i
+            break
+    if name in original.get("dependencies", {}) and target is None:
+        raise PjpmError(f"cannot edit multiline or dotted dependency {name}; edit it manually")
+    if constraint is None:
+        if target is not None:
+            del lines[target]
+    else:
+        assignment = f"{json.dumps(name)} = {json.dumps(constraint, ensure_ascii=False)}\n"
+        if target is None:
+            if table_end and not lines[table_end-1].endswith(("\n", "\r")):
+                lines[table_end-1] += "\n"
+            lines.insert(table_end, assignment)
+        else:
+            lines[target] = assignment
+    result = "".join(lines)
+    intended = dict(original)
+    intended["dependencies"] = expected
+    if tomllib.loads(result) != intended:
+        raise PjpmError("dependency edit would alter unrelated TOML values; edit the manifest manually")
+    return result
+
+
 def add_dependency(name, constraint):
-    path=Path(MANIFEST)
-    if not path.exists(): raise PjpmError("pjpm add requires a v2 pjpackage.toml; run pjpm init first")
-    text=path.read_text()
-    if "[dependencies]" not in text: text=text.rstrip()+"\n\n[dependencies]\n"
-    lines=text.splitlines()
-    start=next(i for i,x in enumerate(lines) if x.strip()=="[dependencies]")
-    end=next((i for i in range(start+1,len(lines)) if re.match(r"\s*\[",lines[i])),len(lines))
-    key=f'{name} = "{constraint}"'
-    for i in range(start+1,end):
-        if re.match(rf"\s*{re.escape(name)}\s*=",lines[i]): lines[i]=key; break
-    else: lines.insert(end,key)
-    path.write_text("\n".join(lines)+"\n")
+    path = Path(MANIFEST)
+    if not path.is_file():
+        raise PjpmError("pjpm add requires a v2 pjpackage.toml; run pjpm init first")
+    atomic_write(path, edit_dependency(path.read_text(encoding="utf-8"), name, constraint))
 
 def project_root():
     return Path.cwd()
@@ -625,43 +692,27 @@ def resolve_graph(root_dependencies, locked=None):
         raise PjpmError("; ".join(dict.fromkeys(errors[-6:])) if errors else "unable to resolve dependencies")
     return solution
 
-def cmd_add(args):
-    name, constraint = parse_spec(args.package)
-    if not any(Path(filename).exists() for filename in (MANIFEST, LEGACY, "init.pj")):
-        raise PjpmError(
-            "pjpm add needs a project manifest in the current directory. "
-            "Create a separate project directory, run 'pjpm init' there, "
-            f"then run 'pjpm add {args.package}'."
-        )
-    manifest = load_manifest()
-    if manifest["format"] != "v2":
-        raise PjpmError("pjpm add requires a v2 pjpackage.toml; run pjpm init first")
-    roots = dict(manifest["dependencies"])
-    roots[name] = constraint
-    records = [install_package(meta) for meta in resolve_graph(roots)]
-    add_dependency(name, constraint)
-    lock_write(records, replace_all=True, requirements=remote_dependencies(project_dependencies()))
-    build_dependencies(records, getattr(args, "approve_build", False))
-
-def lock_write(new_records, replace_all=False, requirements=None):
-    p = Path(LOCK)
-    current = {}
-    if not replace_all and p.exists():
-        current = {item["name"]: item for item in read_lock().get("packages", [])}
-    for record in new_records:
-        current[record["name"]] = record
-    result = {"lock_version": 1, "packages": [current[key] for key in sorted(current)]}
-    if requirements is not None:
-        result["project_dependencies"] = requirements
-    p.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+def locked_records():
+    records = read_lock().get("packages", [])
+    result = {}
+    for item in records:
+        if not isinstance(item, dict):
+            raise PjpmError("invalid package record in lockfile")
+        name, version = item.get("name"), item.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            raise PjpmError("invalid locked name or version")
+        safe_name(name)
+        safe_version(version)
+        if name in result:
+            raise PjpmError(f"duplicate locked package: {name}")
+        if item.get("registry") not in (None, REGISTRY):
+            raise PjpmError(f"{name}: lockfile registry differs from PJPM_REGISTRY")
+        result[name] = item
+    return result
 
 
-def cmd_install(args):
-    roots = remote_dependencies(project_dependencies())
-    if getattr(args, "offline", False):
-        return verify_offline(roots, args)
-    existing = read_lock()
-    locked = {item["name"]: item for item in existing.get("packages", [])}
+def install_graph(roots, locked):
+    """Resolve first, preserve pinned digests, and only then install sources."""
     graph = resolve_graph(roots, locked=locked)
     records = []
     for meta in graph:
@@ -673,6 +724,62 @@ def cmd_install(args):
                 raise PjpmError(f"{name}: release source changed since locking; run pjpm update to choose a new release")
             expected = old.get("sha256")
         records.append(install_package(meta, expected_sha256=expected))
+    return records
+
+
+def change_dependency(name, constraint, approve_build=False):
+    path = Path(MANIFEST)
+    if not path.is_file() or path.is_symlink():
+        raise PjpmError("pjpm requires a v2 project manifest; run pjpm init first")
+    manifest = load_manifest()
+    if manifest["format"] != "v2":
+        raise PjpmError("pjpm requires a v2 pjpackage.toml; run pjpm init first")
+    if constraint is None and name not in manifest["dependencies"]:
+        raise PjpmError(f"{name} is not a dependency in {MANIFEST}")
+    old_text = path.read_text(encoding="utf-8")
+    new_text = edit_dependency(old_text, name, constraint)
+    roots = remote_dependencies(project_dependencies(tomllib.loads(new_text)["dependencies"]))
+    # Keep unrelated locked releases and preserve a removed package if another
+    # dependency still needs it. Never delete an entire cache directory here.
+    records = install_graph(roots, locked_records())
+    atomic_write(path, new_text)
+    try:
+        lock_write(records, replace_all=True, requirements=roots)
+    except Exception:
+        atomic_write(path, old_text)
+        raise
+    build_dependencies(records, approve_build)
+
+
+def cmd_add(args):
+    name, constraint = parse_spec(args.package)
+    if not any(Path(filename).exists() for filename in (MANIFEST, LEGACY, "init.pj")):
+        raise PjpmError(
+            "pjpm add needs a project manifest in the current directory. "
+            "Create a separate project directory, run 'pjpm init' there, "
+            f"then run 'pjpm add {args.package}'."
+        )
+    change_dependency(name, constraint, getattr(args, "approve_build", False))
+    print(f"added {name}@{constraint}")
+
+def lock_write(new_records, replace_all=False, requirements=None):
+    p = Path(LOCK)
+    current = {}
+    if not replace_all and p.exists():
+        current = {item["name"]: item for item in read_lock().get("packages", [])}
+    for record in new_records:
+        current[record["name"]] = record
+    result = {"lock_version": 1, "packages": [current[key] for key in sorted(current)]}
+    if requirements is not None:
+        result["project_dependencies"] = requirements
+    atomic_write(p, json.dumps(result, indent=2) + "\n")
+
+
+def cmd_install(args):
+    roots = remote_dependencies(project_dependencies())
+    if getattr(args, "offline", False):
+        return verify_offline(roots, args)
+    records = install_graph(roots, locked_records())
     lock_write(records, replace_all=True, requirements=roots)
     build_dependencies(records, getattr(args, "approve_build", False))
     print(f"installed {len(records)} package(s), including transitive dependencies")
@@ -720,27 +827,19 @@ def cmd_update(args):
         name = safe_name(args.package)
         if name not in roots:
             raise PjpmError(f"{name} is not a registry dependency")
-        locked = {item["name"]: item for item in read_lock().get("packages", [])}
+        locked = locked_records()
         locked.pop(name, None)
-    graph = resolve_graph(roots, locked=locked)
-    records = [install_package(meta) for meta in graph]
+    records = install_graph(roots, locked)
     lock_write(records, replace_all=True, requirements=roots)
     build_dependencies(records, getattr(args, "approve_build", False))
     print(f"updated {len(records)} package(s)")
 
 
 def cmd_remove(args):
-    name=safe_name(args.package)
-    m=load_manifest()
-    if name not in m["dependencies"]: raise PjpmError(f"{name} is not a dependency")
-    text=Path(MANIFEST).read_text()
-    text=re.sub(rf"(?m)^\s*{re.escape(name)}\s*=.*\n?","",text)
-    Path(MANIFEST).write_text(text)
-    shutil.rmtree(Path(".pjpm/packages")/name,ignore_errors=True)
-    p=Path(LOCK)
-    if p.exists():
-        d=json.loads(p.read_text()); d["packages"]=[x for x in d.get("packages",[]) if x["name"]!=name]; p.write_text(json.dumps(d,indent=2)+"\n")
-    print(f"removed {name}")
+    name = safe_name(args.package)
+    change_dependency(name, None)
+    print(f"removed {name} from project dependencies; cached sources retained")
+
 
 def offline_status():
     declarations = project_dependencies()
