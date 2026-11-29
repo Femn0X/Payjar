@@ -1,5 +1,19 @@
 // src/payjar/mod.rs
 // Sub-modules
+
+ // Route interpreter output through the active embedded session, or the native terminal.
+macro_rules! pj_print { ($($arg:tt)*) => { $crate::payjar::sdk::emit(false, format_args!($($arg)*), false) }; }
+macro_rules! pj_eprint { ($($arg:tt)*) => { $crate::payjar::sdk::emit(true, format_args!($($arg)*), false) }; }
+macro_rules! pj_println {
+    () => { $crate::payjar::sdk::emit(false, format_args!(""), true) };
+    ($($arg:tt)*) => { $crate::payjar::sdk::emit(false, format_args!($($arg)*), true) };
+}
+macro_rules! pj_eprintln {
+    () => { $crate::payjar::sdk::emit(true, format_args!(""), true) };
+    ($($arg:tt)*) => { $crate::payjar::sdk::emit(true, format_args!($($arg)*), true) };
+}
+
+pub(crate) mod sdk;
 pub mod ast;
 pub mod lexer;
 pub mod parser;
@@ -283,26 +297,26 @@ impl Value {
     }
     pub fn print(&self) {
         match self {
-            Value::Int(i)   => print!("{}", i),
+            Value::Int(i)   => pj_print!("{}", i),
             Value::Float(f) => {
-                if f.fract() == 0.0 && f.abs() < 1e15 { print!("{}", *f as i64); }
-                else { print!("{}", f); }
+                if f.fract() == 0.0 && f.abs() < 1e15 { pj_print!("{}", *f as i64); }
+                else { pj_print!("{}", f); }
             }
-            Value::Str(s)    => print!("{}", s),
-            Value::Null      => print!("null"),
+            Value::Str(s)    => pj_print!("{}", s),
+            Value::Null      => pj_print!("null"),
             // Bugfix: Comp fell through to the wildcard and printed nothing.
-            Value::Comp(c)   => print!("{}", c.to_display()),
-            Value::Task(_)   => print!("<task>"),
-            Value::Enum(enum_name, variant) => print!("{}.{}", enum_name, variant),
-            Value::Object(o) => print!("<{} object>", o.borrow().class_name),
+            Value::Comp(c)   => pj_print!("{}", c.to_display()),
+            Value::Task(_)   => pj_print!("<task>"),
+            Value::Enum(enum_name, variant) => pj_print!("{}.{}", enum_name, variant),
+            Value::Object(o) => pj_print!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
-                print!("[");
+                pj_print!("[");
                 let items = l.borrow();
                 for (i, v) in items.iter().enumerate() {
-                    if i > 0 { print!(", "); }
-                    if let Value::Str(s) = v { print!("'{}'", s); } else { v.print(); }
+                    if i > 0 { pj_print!(", "); }
+                    if let Value::Str(s) = v { pj_print!("'{}'", s); } else { v.print(); }
                 }
-                print!("]");
+                pj_print!("]");
             }
             Value::Map(m) => {
                 let b = m.borrow();
@@ -310,32 +324,32 @@ impl Value {
                     .map(|(k, v)| format!("'{}': {}", k, if let Value::Str(s) = v { format!("'{}'", s) } else { v.to_string_repr() }))
                     .collect();
                 pairs.sort();
-                print!("{{{}}}", pairs.join(", "));
+                pj_print!("{{{}}}", pairs.join(", "));
             }
         }
     }
     pub fn perror(&self) {
         match self {
-            Value::Int(i)   => eprint!("{}", i),
+            Value::Int(i)   => pj_eprint!("{}", i),
             Value::Float(f) => {
-                if f.fract() == 0.0 && f.abs() < 1e15 { eprint!("{}", *f as i64); }
-                else { eprint!("{}", f); }
+                if f.fract() == 0.0 && f.abs() < 1e15 { pj_eprint!("{}", *f as i64); }
+                else { pj_eprint!("{}", f); }
             }
-            Value::Str(s)    => eprint!("{}", s),
-            Value::Null      => eprint!("null"),
+            Value::Str(s)    => pj_eprint!("{}", s),
+            Value::Null      => pj_eprint!("null"),
             // Bugfix: Comp fell through to the wildcard and printed nothing.
-            Value::Comp(c)   => eprint!("{}", c.to_display()),
-            Value::Task(_)   => eprint!("<task>"),
-            Value::Enum(enum_name, variant) => eprint!("{}.{}", enum_name, variant),
-            Value::Object(o) => eprint!("<{} object>", o.borrow().class_name),
+            Value::Comp(c)   => pj_eprint!("{}", c.to_display()),
+            Value::Task(_)   => pj_eprint!("<task>"),
+            Value::Enum(enum_name, variant) => pj_eprint!("{}.{}", enum_name, variant),
+            Value::Object(o) => pj_eprint!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
-                eprint!("[");
+                pj_eprint!("[");
                 let items = l.borrow();
                 for (i, v) in items.iter().enumerate() {
-                    if i > 0 { eprint!(", "); }
-                    if let Value::Str(s) = v { eprint!("'{}'", s); } else { v.perror(); }
+                    if i > 0 { pj_eprint!(", "); }
+                    if let Value::Str(s) = v { pj_eprint!("'{}'", s); } else { v.perror(); }
                 }
-                eprint!("]");
+                pj_eprint!("]");
             }
             Value::Map(m) => {
                 let b = m.borrow();
@@ -343,7 +357,7 @@ impl Value {
                     .map(|(k, v)| format!("'{}': {}", k, if let Value::Str(s) = v { format!("'{}'", s) } else { v.to_string_repr() }))
                     .collect();
                 pairs.sort();
-                eprint!("{{{}}}", pairs.join(", "));
+                pj_eprint!("{{{}}}", pairs.join(", "));
             }
         }
     }
@@ -410,7 +424,7 @@ impl Scope {
         // re-bound, but an ordinary variable is now simply updated in place.
         if let Some(existing) = s.vars.get(name) {
             if existing.is_const {
-                eprintln!("Runtime Error: Cannot redeclare const '{}'", name);
+                pj_eprintln!("Runtime Error: Cannot redeclare const '{}'", name);
                 return;
             }
         }
@@ -423,7 +437,7 @@ impl Scope {
                 let mut s = cur.borrow_mut();
                 if let Some(entry) = s.vars.get_mut(name) {
                     if entry.is_const {
-                        eprintln!("Runtime Error: Cannot assign to const '{}'", name);
+                        pj_eprintln!("Runtime Error: Cannot assign to const '{}'", name);
                         return;
                     }
                     entry.val = val;
@@ -436,7 +450,7 @@ impl Scope {
                 None => {
                     // Bugfix: this used to process::exit(1), which meant a
                     // single typo anywhere would kill the whole CLI session.
-                    eprintln!("Runtime Error: Assignment to undefined variable '{}'", name);
+                    pj_eprintln!("Runtime Error: Assignment to undefined variable '{}'", name);
                     return;
                 }
             }
@@ -454,7 +468,7 @@ impl Scope {
                 Some(p) => cur = p,
                 None => {
                     // Bugfix: this used to process::exit(1); see set_assign above.
-                    eprintln!("Runtime Error: Undefined variable '{}'", name);
+                    pj_eprintln!("Runtime Error: Undefined variable '{}'", name);
                     return Value::Null;
                 }
             }
@@ -491,7 +505,6 @@ pub struct Env {
 
 impl Env {
     pub fn new() -> Self {
-        install_quiet_panic_hook();
         let mut env = Env {
             package_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             funcs: HashMap::default(),
@@ -517,7 +530,7 @@ impl Env {
 // process anymore except an error that reaches the top of the whole
 // program with no enclosing `try` -- at that point `run_catching` (see
 // the RUN section) catches it once more, prints it exactly like the old
-// eprintln!+exit did, and exits with status 1, so scripts with no
+// pj_eprintln!+exit did, and exits with status 1, so scripts with no
 // try/except at all behave exactly as before.
 //
 // This relies on unwinding actually happening, so the release profile's
@@ -533,7 +546,7 @@ static PANIC_HOOK_INIT: std::sync::Once = std::sync::Once::new();
 /// process) with a no-op hook. Uncaught errors are still printed -- just by
 /// us, in our own "Runtime Error: ..." style, at the point they're caught
 /// at the top level (see `run_catching`).
-fn install_quiet_panic_hook() {
+pub fn install_cli_panic_hook() {
     PANIC_HOOK_INIT.call_once(|| {
         std::panic::set_hook(Box::new(|_info| {}));
     });
@@ -541,9 +554,10 @@ fn install_quiet_panic_hook() {
 
 /// Raises a catchable runtime error: unwinds up to the nearest enclosing
 /// `try` block (or, if there is none, all the way out of the program).
-/// This replaces the old pattern of `eprintln!(...); process::exit(1);`,
+/// This replaces the old pattern of `pj_eprintln!(...); process::exit(1);`,
 /// which killed the whole process immediately and could never be caught.
 pub fn runtime_error(msg: String) -> ! {
+    if sdk::active() { std::panic::resume_unwind(Box::new(msg)); }
     panic!("{}", msg);
 }
 
@@ -691,6 +705,7 @@ fn visit_try(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject
     let outcome = match try_result {
         Ok(sig) => sig,
         Err(payload) => {
+            if payload.is::<sdk::Abort>() { std::panic::resume_unwind(payload); }
             let msg = panic_payload_to_string(payload);
             env.scope = Scope::new(Some(Rc::clone(&outer_scope)));
             if let Some(var_name) = node.name.as_deref() {
@@ -734,7 +749,7 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
     match node.typ {
         NodeType::Print => {
             let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            v.print(); println!();
+            v.print(); pj_println!();
             Signal::None
         }
         NodeType::Perror => {
@@ -982,8 +997,9 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
         }
 
         NodeType::Readln => {
+            sdk::deny_if_embedded("terminal input");
             let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            print!("{}", prompt.to_string_repr());
+            pj_print!("{}", prompt.to_string_repr());
             io::stdout().flush().ok();
             let mut line = String::new();
             io::stdin().lock().read_line(&mut line).ok();
@@ -993,8 +1009,9 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
         }
 
         NodeType::Readi => {
+            sdk::deny_if_embedded("terminal input");
             let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            print!("{}", prompt.to_string_repr());
+            pj_print!("{}", prompt.to_string_repr());
             io::stdout().flush().ok();
             let mut line = String::new();
             io::stdin().lock().read_line(&mut line).ok();
@@ -1002,8 +1019,9 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
         }
 
         NodeType::Readf => {
+            sdk::deny_if_embedded("terminal input");
             let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            print!("{}", prompt.to_string_repr());
+            pj_print!("{}", prompt.to_string_repr());
             io::stdout().flush().ok();
             let mut line = String::new();
             io::stdin().lock().read_line(&mut line).ok();
@@ -1420,12 +1438,14 @@ fn run(env: &mut Env, program: &AstNode) {
 /// interactive CLI can print the error and simply keep prompting instead of
 /// dying on the first mistyped line (see `interpret_repl`).
 fn run_catching(env: &mut Env, program: &AstNode) -> Result<(), String> {
+    let saved_scope = Rc::clone(&env.scope);
     let payload = std::panic::AssertUnwindSafe((&mut *env, program));
     let result = std::panic::catch_unwind(move || {
         let payload = payload;
         let std::panic::AssertUnwindSafe((env, program)) = payload;
         run(env, program);
     });
+    env.scope = saved_scope;
     result.map_err(panic_payload_to_string)
 }
 
@@ -1483,7 +1503,7 @@ fn collect_imports(tokens: &[Token]) -> Vec<(String, Option<String>)> {
 fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
-        Err(_) => { if debug { println!("[import] Skipping '{}' (cannot open)", path); } return; }
+        Err(_) => { if debug { pj_println!("[import] Skipping '{}' (cannot open)", path); } return; }
     };
     let tokens = tokenize(&src);
     // Resolve any builtin imports declared at the top of the package file.
@@ -1491,19 +1511,19 @@ fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
         if BUILTIN_MODULE_NAMES.contains(&pkg_name.as_str()) {
             load_folder_package(env, &pkg_name, alias.as_deref(), debug);
         } else {
-            eprintln!("Import Error: package files may only import built-in modules, not '{}'", pkg_name);
+            pj_eprintln!("Import Error: package files may only import built-in modules, not '{}'", pkg_name);
             process::exit(1);
         }
     }
     let pkg_name = match detect_package(&tokens) {
         Some(p) => p,
-        None => { if debug { println!("[import] Skipping '{}' (no package declaration)", path); } return; }
+        None => { if debug { pj_println!("[import] Skipping '{}' (no package declaration)", path); } return; }
     };
     if pkg_name != target_pkg {
-        if debug { println!("[import] Skipping '{}' (package '{}' != target '{}')", path, pkg_name, target_pkg); }
+        if debug { pj_println!("[import] Skipping '{}' (package '{}' != target '{}')", path, pkg_name, target_pkg); }
         return;
     }
-    if debug { println!("[import] Loading package '{}' from '{}'", pkg_name, path); }
+    if debug { pj_println!("[import] Loading package '{}' from '{}'", pkg_name, path); }
     let mut parser = Parser::new(tokens);
     let pkg_ast = parser.parse_package_file();
     for node in &pkg_ast.body {
@@ -1522,36 +1542,36 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
             if alias_name != pkg_name {
                 Scope::set_declare(&env.scope, alias_name, obj_val, false);
             }
-            if debug { println!("[import] Builtin module '{}' aliased as '{}'", pkg_name, alias_name); }
+            if debug { pj_println!("[import] Builtin module '{}' aliased as '{}'", pkg_name, alias_name); }
         } else if debug {
-            println!("[import] Builtin module '{}' loaded flat", pkg_name);
+            pj_println!("[import] Builtin module '{}' loaded flat", pkg_name);
         }
         return;
     }
 
     // Package names must be plain identifiers: no path traversal.
     if pkg_name.is_empty() || !pkg_name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
-        eprintln!("Import Error: invalid package name '{}'", pkg_name); process::exit(1);
+        pj_eprintln!("Import Error: invalid package name '{}'", pkg_name); process::exit(1);
     }
     let init_path = package_manager::package_init_path(&env.package_root, pkg_name)
-        .unwrap_or_else(|msg| { eprintln!("Import Error: {}", msg); process::exit(1); })
+        .unwrap_or_else(|msg| { pj_eprintln!("Import Error: {}", msg); process::exit(1); })
         .display().to_string();
     let src = fs::read_to_string(&init_path).unwrap_or_else(|err| {
-        eprintln!("Import Error: cannot read '{}' for package '{}': {}", init_path, pkg_name, err);
+        pj_eprintln!("Import Error: cannot read '{}' for package '{}': {}", init_path, pkg_name, err);
         process::exit(1);
     });
     let tokens = tokenize(&src);
     match detect_package(&tokens) {
         Some(ref p) if p == pkg_name => {}
         Some(ref p) => {
-            eprintln!("Import Error: '{}' declares package '{}' but expected '{}'", init_path, p, pkg_name);
+            pj_eprintln!("Import Error: '{}' declares package '{}' but expected '{}'", init_path, p, pkg_name);
             process::exit(1);
         }
         None => {
-            eprintln!("Import Error: '{}' has no package declaration", init_path); process::exit(1);
+            pj_eprintln!("Import Error: '{}' has no package declaration", init_path); process::exit(1);
         }
     }
-    if debug { println!("[import] Loading package '{}' from '{}'", pkg_name, init_path); }
+    if debug { pj_println!("[import] Loading package '{}' from '{}'", pkg_name, init_path); }
     let mut parser = Parser::new(tokens);
     let pkg_ast = parser.parse_package_file();
 
@@ -1594,22 +1614,22 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
 
 pub fn interpret_file(path: &str, debug: bool) {
     let src = fs::read_to_string(path).unwrap_or_else(|_| {
-        eprintln!("Error: Cannot open file '{}'", path); process::exit(1);
+        pj_eprintln!("Error: Cannot open file '{}'", path); process::exit(1);
     });
     let tokens = tokenize(&src);
     if let Some(pkg) = detect_package(&tokens) {
-        eprintln!("Error: '{}' is a package file (package {}) and cannot be run directly.", path, pkg); process::exit(1);
+        pj_eprintln!("Error: '{}' is a package file (package {}) and cannot be run directly.", path, pkg); process::exit(1);
     }
     if debug {
-        println!("=== TOKENS ===");
-        for (i, t) in tokens.iter().enumerate() { println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
-        println!("==============");
+        pj_println!("=== TOKENS ===");
+        for (i, t) in tokens.iter().enumerate() { pj_println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
+        pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
     let mut env = Env::new();
     env.package_root = package_manager::project_root_for_script(std::path::Path::new(path));
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
-        eprintln!("Dependency Error: {}", message);
+        pj_eprintln!("Dependency Error: {}", message);
         process::exit(1);
     }
     for (pkg_name, alias) in &imports {
@@ -1617,9 +1637,9 @@ pub fn interpret_file(path: &str, debug: bool) {
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
-    if debug { println!("=== Parse OK ==="); }
+    if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
-        eprintln!("{}", msg);
+        pj_eprintln!("{}", msg);
         process::exit(1);
     }
 }
@@ -1627,17 +1647,17 @@ pub fn interpret_file(path: &str, debug: bool) {
 pub fn interpret(code: &str, debug: bool) {
     let tokens = tokenize(code);
     if let Some(pkg) = detect_package(&tokens) {
-        eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg); process::exit(1);
+        pj_eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg); process::exit(1);
     }
     if debug {
-        println!("=== TOKENS ===");
-        for (i, t) in tokens.iter().enumerate() { println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
-        println!("==============");
+        pj_println!("=== TOKENS ===");
+        for (i, t) in tokens.iter().enumerate() { pj_println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
+        pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
     let mut env = Env::new();
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
-        eprintln!("Dependency Error: {}", message);
+        pj_eprintln!("Dependency Error: {}", message);
         process::exit(1);
     }
     for (pkg_name, alias) in &imports {
@@ -1645,9 +1665,9 @@ pub fn interpret(code: &str, debug: bool) {
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
-    if debug { println!("=== Parse OK ==="); }
+    if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
-        eprintln!("{}", msg);
+        pj_eprintln!("{}", msg);
         process::exit(1);
     }
 }
@@ -1660,17 +1680,17 @@ pub fn interpret(code: &str, debug: bool) {
 pub fn interpret_repl(env: &mut Env, code: &str, debug: bool) {
     let tokens = tokenize(code);
     if let Some(pkg) = detect_package(&tokens) {
-        eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg);
+        pj_eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg);
         return;
     }
     if debug {
-        println!("=== TOKENS ===");
-        for (i, t) in tokens.iter().enumerate() { println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
-        println!("==============");
+        pj_println!("=== TOKENS ===");
+        for (i, t) in tokens.iter().enumerate() { pj_println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
+        pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
-        eprintln!("Dependency Error: {}", message);
+        pj_eprintln!("Dependency Error: {}", message);
         return;
     }
     for (pkg_name, alias) in &imports {
@@ -1678,21 +1698,21 @@ pub fn interpret_repl(env: &mut Env, code: &str, debug: bool) {
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
-    if debug { println!("=== Parse OK ==="); }
+    if debug { pj_println!("=== Parse OK ==="); }
     // Bugfix: this used to call `run` directly, so any runtime error typed
     // into the interactive CLI (dividing by zero, a typo'd variable, ...)
     // would process::exit(1) the *entire session* -- every variable typed
     // so far, gone, over one mistake. Now the error is caught, printed, and
     // the CLI just keeps prompting, exactly like a real REPL should.
     if let Err(msg) = run_catching(env, &prog) {
-        eprintln!("{}", msg);
+        pj_eprintln!("{}", msg);
     }
 }
 
 pub fn autorun(debug: bool, skip: &str) {
     let skips: Vec<&str> = skip.trim_matches(|c| c == '[' || c == ']').split(',').collect();
     let entries = fs::read_dir(".").unwrap_or_else(|_| {
-        eprintln!("Error: cannot open current directory"); process::exit(1);
+        pj_eprintln!("Error: cannot open current directory"); process::exit(1);
     });
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1702,14 +1722,14 @@ pub fn autorun(debug: bool, skip: &str) {
 }
 
 pub fn print_usage_pjc() {
-    println!("pjc usage:");
-    println!("  cli               open cli mode");
-    println!("  version           show payjar version");
-    println!("  help              show this help page");
-    println!("  autorun           autorun all pj files");
-    println!("    -s <file>       skip <file> in autorun");
-    println!("  -d <file>.pj      enable debug");
-    println!("  <file>.pj         interpret <file>.pj");
+    pj_println!("pjc usage:");
+    pj_println!("  cli               open cli mode");
+    pj_println!("  version           show payjar version");
+    pj_println!("  help              show this help page");
+    pj_println!("  autorun           autorun all pj files");
+    pj_println!("    -s <file>       skip <file> in autorun");
+    pj_println!("  -d <file>.pj      enable debug");
+    pj_println!("  <file>.pj         interpret <file>.pj");
 }
 
 

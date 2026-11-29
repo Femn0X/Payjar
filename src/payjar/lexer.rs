@@ -1,6 +1,5 @@
 use super::{Token, TokenType};
 use std::borrow::Cow;
-use std::process;
 
 /// Remove `//` line comments and `/* */` block comments.
 /// Operates on bytes — safe because all delimiters are ASCII.
@@ -246,8 +245,8 @@ impl<'a> Lexer<'a> {
                 if self.pos < self.src.len() { self.advance(); }
                 return Token::new(TokenType::RegexString, buf);
             } else {
-                eprintln!("Lexer Error: No quote found after §");
-                process::exit(1);
+                pj_eprintln!("Lexer Error: No quote found after §");
+                super::sdk::legacy_exit(1);
             }
         }
 
@@ -306,8 +305,8 @@ impl<'a> Lexer<'a> {
                 else { Token::new(TokenType::GreaterThan, ">") }
             }
             _ => {
-                eprintln!("Lexer Error: Invalid character 0x{:02x} '{}'", c, c as char);
-                process::exit(1);
+                pj_eprintln!("Lexer Error: Invalid character 0x{:02x} '{}'", c, c as char);
+                super::sdk::legacy_exit(1);
             }
         }
     }

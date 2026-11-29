@@ -1,0 +1,52 @@
+use payjar::{Payjar, PayjarConfig, PayjarErrorKind};
+
+#[test]
+fn runs_real_example_and_captures_output() {
+    let mut engine = Payjar::new();
+    let result = engine.run(include_str!("../examples/hello.pj")).unwrap();
+    assert_eq!(result.stdout, "Hello, Payjar!\nWelcome to the Payjar IDE\n");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn persistent_state_is_isolated_and_resettable() {
+    let mut engine = Payjar::new();
+    engine.run_statements("let x:Int = 40;").unwrap();
+    assert_eq!(engine.run_statements("x = x + 2; println(x);").unwrap().stdout, "42\n");
+    let mut other = Payjar::new();
+    other.run_statements("let x:Int = 5;").unwrap();
+    assert_eq!(other.run_statements("println(x);").unwrap().stdout, "5\n");
+    assert_eq!(engine.run_statements("println(x);").unwrap().stdout, "42\n");
+    engine.reset();
+    assert!(!engine.run_statements("println(x);").unwrap().stderr.is_empty());
+}
+
+#[test]
+fn frontend_and_builtin_failures_do_not_exit_host() {
+    let mut engine = Payjar::new();
+    assert_eq!(engine.run("#").unwrap_err().kind, PayjarErrorKind::Lex);
+    assert_eq!(engine.run("println(1);").unwrap_err().kind, PayjarErrorKind::Parse);
+    let error = engine.run_statements("println(42); sqrt(-1);").unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Runtime);
+    assert_eq!(error.output.stdout, "42\n");
+    assert_eq!(engine.run_statements("exit(7);").unwrap_err().kind, PayjarErrorKind::ExitRequested(7));
+    assert_eq!(engine.run_statements("println(9);").unwrap().stdout, "9\n");
+}
+
+#[test]
+fn restricted_host_operations_fail_explicitly() {
+    let mut engine = Payjar::new();
+    for code in ["readFile(\"missing\");", "os.getcwd();", "random.randint(1, 2);", "readln(\"input\");"] {
+        assert_eq!(engine.run_statements(code).unwrap_err().kind, PayjarErrorKind::Unsupported, "{code}");
+    }
+    assert_eq!(engine.run("import Missing; public class main(@self) {}").unwrap_err().kind, PayjarErrorKind::Unsupported);
+}
+
+#[test]
+fn debug_and_file_execution() {
+    let mut engine = Payjar::with_config(PayjarConfig::new().debug(true));
+    assert!(engine.config().debug_enabled());
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/hello.pj");
+    assert!(engine.run_file(path).unwrap().stderr.contains("=== Parse OK ==="));
+    assert_eq!(Payjar::version(), env!("CARGO_PKG_VERSION"));
+}

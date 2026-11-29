@@ -1,4 +1,4 @@
-mod payjar;
+use ::payjar::payjar;
 
 use std::env;
 use std::io::{self, Write};
@@ -73,6 +73,7 @@ fn cli() {
 }
 
 fn main() {
+    payjar::install_cli_panic_hook();
     // Initialise the GUI channel BEFORE spawning any threads.
     payjar::gui_channel::init();
 

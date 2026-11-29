@@ -1,0 +1,51 @@
+# Payjar SDK migration: native foundation (draft)
+
+Baseline: main at `8083785741a2da0f5b680da5b0a5e926a8adc07a`. Repository tree is not truncated. The current native CI run [45683900450](https://github.com/Femn0X/Payjar/actions/runs/45683900450) reported success for Linux compile/tests, both Windows builds, and five assembly targets; macOS was cancelled, so the overall run failed. No local Rust toolchain or clone network access was available during this change. New tests are unverified until CI runs.
+
+## Existing architecture
+
+- Cargo package Payjar 1.5.0 (edition 2024) previously had only an explicit binary. `src/main.rs` owns REPL, CLI dispatch, worker thread and GUI pump.
+- `lexer.rs` tokenizes, `parser.rs` builds `AstNode` and flattens the mandatory main body. `mod.rs` contains `Env`, `Scope`, runtime values, task state and AST evaluation. Rc/RefCell makes the environment single-threaded.
+- Built-ins dispatch by function and class name in `builtins.rs`; `sqlite3.rs` has a thread-local connection pool (not per engine). GUI uses an eframe channel and main-thread event loop. `os` and `system` access process state; network uses TCP, rustls/native roots and external HTTPS fallback. Time, randomness, terminal input, file/JSON/hash reads and writes access host services.
+- Lexer/parser and many built-ins call process::exit. Existing language try/except uses Rust catch_unwind, inconsistent with the original release panic=abort. A process-global panic hook was installed in Env::new. Unwinding may leave a nested scope active.
+- `package_manager.rs` resolves local init.pj first, then pjpm.lock and .pjpm/packages; existing CLI may launch pjpm sync via Python or a process. `pjpm.py` handles manifest, registry and dependency operations. Imports of non-Payjar libraries need bridges, not synthetic exports.
+- `react-ide/src/components/Editor.tsx` instantiates PJRT from `react-ide/payjar.ts` per run, passes workspace files and uses window.prompt. That file implements its own lexer, parser, interpreter. Browser migration needs workspace module resolution and an input adapter, not a second new interpreter.
+- asm/jit/asm_vm/asm_native are existing experimental backend code. Native emitter/VM tests, lexer unicode tests, package manager tests, scope tests, and Python pjpm tests exist.
+
+## This draft
+
+The binary imports the library's existing interpreter rather than compiling a second module tree. The first native Rust facade retains an Env, captures stdout/stderr per execution, exposes configuration, reset, file execution and version, and reports errors from the lexer/parser and reachable legacy built-ins without their process exit terminating the host. A scoped thread-local capture is a transitional bridge, not the intended portable host trait. The CLI keeps its native terminal and process behavior, with release unwinding enabled. No public eval method until expression parsing is defined.
+
+Use complete programs with run; run_statements uses the REPL wrapper. Example:
+
+```rust
+use payjar::Payjar;
+let mut engine = Payjar::new();
+let result = engine.run_statements("println(\"Hello from Payjar!\");")?;
+assert_eq!(result.stdout, "Hello from Payjar!\n");
+# Ok::<(), payjar::PayjarError>(())
+```
+
+The embedded profile explicitly rejects terminal input, source-level filesystem, OS/process/environment, time, randomness, network, GUI, SQLite and external package imports. Host-selected run_file is not a grant to the guest. The raw payjar module remains CLI-oriented and is NOT the embedding boundary. Some existing scope errors are stderr diagnostics without abort, as in the CLI. This is not a security sandbox: stack exhaustion, infinite loops, memory exhaustion, cyclic values, and panic-abort builds are not handled. Do not execute untrusted source. There are no portable resource limits yet.
+
+## Next reviewable milestones
+
+1. Run existing CI and new SDK tests; confirm release exception semantics, error recovery and output compatibility. Extend tests for native CLI and nested exceptions; resolve any failures before merging.
+2. Replace panic/exit-driven control flow with explicit results and scoped error propagation. Move output, input, module resolution and capabilities into per-engine host services. Isolate SQLite state. Split native-only code using target-specific optional dependencies; preserve native CLI behavior.
+3. Build wasm32-unknown-unknown; enable browser randomness only with a deliberate adapter. Use wasm-bindgen, structured JS errors, persistent sessions and real browser tests. Native GUI, SQLite, TLS roots/ring, external process execution, tempfile and blocking std I/O require audit and isolation. No browser support claimed yet.
+4. Build wasm32-wasip1 with host preopens, stdio and arguments; prohibit process spawning. Test with Wasmtime including denied paths.
+5. C ABI, Python/PyO3 and JS/TS wrappers around the same API only after error propagation and ownership are sound.
+6. Replace PJRT execution in the IDE with WASM in a worker; keep editor/workspace state and add cancellation, reset and input handling.
+7. Add platform-specific execution CI, release workflows gated on explicit configuration, and SDK/module docs. No release or publishing from this branch.
+
+## Verification commands (not executed locally)
+
+```sh
+cargo test --lib
+cargo test --test sdk_native
+cargo test --release --test sdk_native
+cargo run --bin Payjar -- examples/hello.pj
+python3 -m unittest discover -s tests -p 'test_pjpm.py'
+```
+
+No WASM/WASI builds or bindings are included in this draft; dependency features remain unchanged.

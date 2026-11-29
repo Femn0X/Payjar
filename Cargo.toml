@@ -3,6 +3,10 @@ name = "Payjar"
 version = "1.5.0"
 edition = "2024"
 
+[lib]
+name = "payjar"
+path = "src/lib.rs"
+
 [[bin]]
 name = "Payjar"
 path = "src/main.rs"
@@ -28,7 +32,8 @@ rustls-native-certs = "0.8"
 lto           = "fat"
 codegen-units = 1
 opt-level     = 3
-panic         = "abort"
+# Language exceptions currently use Rust unwinding. Do not abort the host.
+panic         = "unwind"
 strip         = "symbols"
 
 [profile.dev]
