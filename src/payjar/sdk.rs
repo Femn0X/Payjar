@@ -168,6 +168,8 @@ impl Payjar {
     pub fn with_config(config: PayjarConfig) -> Self { Self { env: Env::new(), config } }
     /// Returns the engine configuration.
     pub fn config(&self) -> &PayjarConfig { &self.config }
+    /// Replaces the configuration for future runs without resetting language state.
+    pub fn set_config(&mut self, config: PayjarConfig) { self.config = config; }
     /// Clears all interpreter variables, functions, classes and enums.
     pub fn reset(&mut self) { self.env = Env::new(); }
     /// Returns the Cargo package version.

@@ -1,0 +1,54 @@
+// The same assertions run in Node and in a real browser.
+function eq(actual, expected) {
+  if (actual !== expected) throw new Error(`expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+}
+function output(result, expected) {
+  try {
+    eq(result.stdout, expected);
+    eq(result.stderr, '');
+  } finally { result.free(); }
+}
+function fails(run, kind, expectedOutput = '') {
+  try {
+    const result = run();
+    result.free();
+  } catch (error) {
+    eq(error.name, 'PayjarError');
+    eq(error.kind, kind);
+    eq(error.stdout, expectedOutput);
+    if (!error.message) throw new Error('missing diagnostic');
+    return error;
+  }
+  throw new Error(`expected ${kind} failure`);
+}
+
+export function smoke(PayjarEngine, exampleSource) {
+  const engine = new PayjarEngine();
+  const second = new PayjarEngine();
+  try {
+    if (!PayjarEngine.version()) throw new Error('missing version');
+    output(engine.run(exampleSource), 'Hello, Payjar!\nWelcome to the Payjar IDE\n');
+    output(engine.runStatements('let x:Int = 40;'), '');
+    output(engine.runStatements('x = x + 2; println(x);'), '42\n');
+    output(second.runStatements('let x:Int = 7; println(x);'), '7\n');
+    fails(() => engine.run('#'), 'lex');
+    fails(() => engine.run('println(1);'), 'parse');
+    fails(() => engine.runStatements('println(42); sqrt(-1);'), 'runtime', '42\n');
+    fails(() => engine.runStatements('readFile("missing");'), 'unsupported');
+    fails(() => engine.runStatements('readln("input");'), 'unsupported');
+    eq(fails(() => engine.runStatements('exit(7);'), 'exit_requested').exitCode, 7);
+    output(engine.runStatements('try { throw "boom"; } except (e) { println(e); } finally { println("done"); }'), 'boom\ndone\n');
+    output(engine.runStatements('println(x);'), '42\n');
+    engine.configure(false, 'hello\n');
+    output(engine.runStatements('let answer:String = readln("input: "); println(answer);'), 'input: hello\n');
+    engine.reset();
+    const resetResult = engine.runStatements('println(x);');
+    try {
+      if (!resetResult.stderr.includes('Undefined variable')) throw new Error('reset did not clear variables');
+    } finally { resetResult.free(); }
+    output(second.runStatements('println(x);'), '7\n');
+  } finally {
+    engine.free();
+    second.free();
+  }
+}

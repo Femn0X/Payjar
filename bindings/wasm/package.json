@@ -1,0 +1,11 @@
+{
+  "name": "payjar-wasm-tests",
+  "private": true,
+  "scripts": {
+    "test:node": "node tests/node.mjs",
+    "test:browser": "node tests/browser.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.0"
+  }
+}
