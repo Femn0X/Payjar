@@ -111,3 +111,7 @@ The host can supply a string map through Rust `run_workspace` or WASM/JS `runWor
 ## React IDE runtime migration
 
 The existing editor now calls the packaged Rust WASM SDK from a dedicated worker with one fresh engine per run. Workspace imports use the Rust in-memory resolver; program input is supplied before running, and output is captured at completion. The stop button and 20-second timeout terminate the worker, not a fully resource-limited sandbox. The IDE workflow builds the actual runtime and production Vite app, then exercises the default multi-file project, input, exact integer arithmetic, missing/escaping imports, cancellation and recovery in Chromium. The historical TypeScript interpreter remains in the repository but is no longer used for execution. Generated dist/APK assets are not updated in source; CI emits the fresh browser build. Tauri/mobile, remaining package adapters, and release/security review are pending.
+
+### IDE cancellation test correction
+
+At 0033643 the Rust WASM build and Vite production build succeeded. Chromium reached the cancellation test after passing workspace, input and precision checks, but the test supplied `while 1 { pass; }`, which violates the Rust parser's parenthesized loop grammar. The test now first executes a finite loop, then runs `while (1) {}` and waits for a real worker-ready execution notification before clicking Stop. No test is skipped and no interpreter grammar or timeout is weakened. The updated CI run must verify the correction.

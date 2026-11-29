@@ -40,10 +40,16 @@ try {
   await terminal.getByText('Execution failed', {exact:true}).waitFor();
   assert.match(await terminal.innerText(), /escapes workspace root/);
 
-  await workspace({'main.pj':'public class main(@self) { while 1 { pass; } }'});
+  // First check the actual Rust loop grammar with a terminating program.
+  await workspace({'main.pj':'public class main(@self) { let n:Int = 0; while (n < 3) { n = n + 1; } println(n); }'});
+  await run.click();
+  await terminal.getByText('3', {exact:true}).waitFor();
+
+  // An empty, valid loop runs until the real worker is terminated.
+  await workspace({'main.pj':'public class main(@self) { while (1) {} }'});
   await run.click();
   const stop = page.getByRole('button', {name:'Stop', exact:true});
-  await stop.waitFor();
+  await page.getByText('Executing main.pj with Rust WASM…', {exact:true}).waitFor();
   await stop.click();
   await terminal.getByText('Execution stopped.', {exact:true}).waitFor();
 

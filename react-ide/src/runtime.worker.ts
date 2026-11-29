@@ -6,6 +6,7 @@ self.onmessage = async ({ data }: MessageEvent<RunRequest>) => {
   let engine: Awaited<ReturnType<typeof createEngine>> | undefined
   try {
     engine = await createEngine({ input: data.input })
+    self.postMessage({ started: true })
     const result = engine.runWorkspace(data.entry, data.files)
     self.postMessage({ ok: true, stdout: result.stdout, stderr: result.stderr })
   } catch (error) {

@@ -88,6 +88,10 @@ export default function CodeEditor({ code, fileName, workspaceFiles, onChange, n
       workerRef.current = worker
       worker.onmessage = ({ data }) => {
         if (workerRef.current !== worker) return
+        if (data.started === true) {
+          notice('Executing ' + fileName + ' with Rust WASM…')
+          return
+        }
         const stdout = lines(data.stdout ?? '')
         const stderr = lines(data.stderr ?? '')
         if (data.ok) {
