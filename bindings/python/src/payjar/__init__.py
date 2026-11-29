@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ctypes as _ct
+import json as _json
+from collections.abc import Mapping
 import os as _os
 import pathlib as _path
 import threading as _threading
@@ -78,6 +80,10 @@ def _load_library(path: str | _os.PathLike[str] | None):
         fn = getattr(lib, name)
         fn.argtypes = args
         fn.restype = returns
+    # Optional additive ABI v1 symbol; older libraries can still run single sources.
+    if hasattr(lib, 'pj_run_workspace'):
+        lib.pj_run_workspace.argtypes = [ptr, ptr, size, ptr, size]
+        lib.pj_run_workspace.restype = ptr
     return lib
 
 
@@ -132,6 +138,9 @@ class Payjar:
         self._check()
         buf, size = _buffer(source)
         handle = self._lib.pj_run(self._handle, buf, size, statements)
+        return self._result(handle)
+
+    def _result(self, handle) -> ExecutionResult:
         if not handle:
             raise RuntimeError("native execution returned no result")
         try:
@@ -150,6 +159,18 @@ class Payjar:
 
     def run_statements(self, source: str) -> ExecutionResult:
         return self._run(source, True)
+
+    def run_workspace(self, entry: str, files: Mapping[str, str]) -> ExecutionResult:
+        """Execute a host-owned source map; no guest filesystem access."""
+        self._check()
+        fn = getattr(self._lib, "pj_run_workspace", None)
+        if fn is None:
+            raise PayjarError(ErrorKind.UNSUPPORTED, "native library lacks workspace support; rebuild it", ExecutionResult("", ""))
+        if not isinstance(entry, str) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in files.items()):
+            raise PayjarError(ErrorKind.INVALID_ARGUMENT, "expected entry and source strings", ExecutionResult("", ""))
+        entry_buf, entry_size = _buffer(entry)
+        files_buf, files_size = _buffer(_json.dumps(dict(files), ensure_ascii=False))
+        return self._result(fn(self._handle, entry_buf, entry_size, files_buf, files_size))
 
     def run_file(self, path: str | _os.PathLike[str]) -> ExecutionResult:
         self._check()

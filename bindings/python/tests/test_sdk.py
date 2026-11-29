@@ -62,6 +62,18 @@ class SdkTests(unittest.TestCase):
             engine.run_statements("println(1);")
         engine.close()
 
+    def test_virtual_workspace(self):
+        with Payjar() as engine:
+            files = {
+                "src/main.pj": "import Demo; public class main(@self) { println(answer()); }",
+                "Demo/init.pj": "package Demo; func answer() -> Int { return 73; }",
+            }
+            self.assertEqual(engine.run_workspace("src/main.pj", files).stdout, "73\n")
+            with self.assertRaises(PayjarError) as caught:
+                engine.run_workspace("missing.pj", files)
+            self.assertEqual(caught.exception.kind, ErrorKind.UNSUPPORTED)
+            self.assertEqual(engine.run_statements("println(42);").stdout, "42\n")
+
     def test_thread_affinity(self):
         with Payjar() as engine:
             errors = []

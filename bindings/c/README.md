@@ -20,3 +20,5 @@ Copy returned bytes before freeing the result. Free all handles using
 the library functions, never the host allocator. The library cannot validate
 arbitrary foreign pointers or recover from allocation failure, stack exhaustion
 or hard traps. It is not a sandbox and should execute only trusted code.
+
+The additive ABI v1 `pj_run_workspace` accepts an entry path and a UTF-8 JSON object containing virtual source files (the `files` field of a pjpm workspace bundle). It uses the same result ownership rules. Older ABI v1 libraries may lack this new symbol; existing functions retain their signatures.

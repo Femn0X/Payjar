@@ -34,6 +34,9 @@ int32_t pj_engine_configure(pj_engine *engine, uint8_t debug,
                             const uint8_t *input, size_t len);
 pj_result *pj_run(pj_engine *engine, const uint8_t *source, size_t len,
                   uint8_t statements);
+/* Additive ABI v1 extension: UTF-8 JSON object mapping paths to source strings. */
+pj_result *pj_run_workspace(pj_engine *engine, const uint8_t *entry, size_t entry_len,
+                            const uint8_t *files_json, size_t files_len);
 int32_t pj_result_kind(const pj_result *result);
 int32_t pj_result_exit_code(const pj_result *result);
 pj_bytes pj_result_stdout(const pj_result *result);

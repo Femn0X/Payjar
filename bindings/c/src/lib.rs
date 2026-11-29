@@ -4,7 +4,8 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("The Payjar C ABI requires panic=unwind");
 
-use payjar::{Payjar, PayjarConfig, PayjarErrorKind};
+use payjar::{ExecutionResult, Payjar, PayjarConfig, PayjarError, PayjarErrorKind};
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 
@@ -121,21 +122,57 @@ pub unsafe extern "C" fn pj_run(engine: *mut Engine, source: *const u8, len: usi
             Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
         };
         let execution = if statements == 0 { engine.0.run(source) } else { engine.0.run_statements(source) };
-        match execution {
-            Ok(output) => ResultHandle { kind: OK, exit_code: 0, stdout: output.stdout, stderr: output.stderr, message: String::new() },
-            Err(error) => {
-                let (kind, exit_code) = match error.kind {
-                    PayjarErrorKind::Lex => (LEX, 0),
-                    PayjarErrorKind::Parse => (PARSE, 0),
-                    PayjarErrorKind::Runtime => (RUNTIME, 0),
-                    PayjarErrorKind::Unsupported => (UNSUPPORTED, 0),
-                    PayjarErrorKind::ExitRequested(code) => (EXIT_REQUESTED, code),
-                    PayjarErrorKind::Io => (IO, 0),
-                    PayjarErrorKind::Internal => (INTERNAL, 0),
-                };
-                ResultHandle { kind, exit_code, stdout: error.output.stdout, stderr: error.output.stderr, message: error.message }
-            }
+        execution_result(execution)
+    })
+}
+
+fn execution_result(execution: Result<ExecutionResult, PayjarError>) -> ResultHandle {
+    match execution {
+        Ok(output) => ResultHandle { kind: OK, exit_code: 0, stdout: output.stdout, stderr: output.stderr, message: String::new() },
+        Err(error) => {
+            let (kind, exit_code) = match error.kind {
+                PayjarErrorKind::Lex => (LEX, 0),
+                PayjarErrorKind::Parse => (PARSE, 0),
+                PayjarErrorKind::Runtime => (RUNTIME, 0),
+                PayjarErrorKind::Unsupported => (UNSUPPORTED, 0),
+                PayjarErrorKind::ExitRequested(code) => (EXIT_REQUESTED, code),
+                PayjarErrorKind::Io => (IO, 0),
+                PayjarErrorKind::Internal => (INTERNAL, 0),
+            };
+            ResultHandle { kind, exit_code, stdout: error.output.stdout, stderr: error.output.stderr, message: error.message }
         }
+    }
+}
+
+/// # Safety
+/// Engine must be live and exclusive on its creating thread. Entry and files
+/// must point to readable UTF-8 bytes for the respective lengths. The result
+/// is owned by the caller and must be freed exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_run_workspace(engine: *mut Engine, entry: *const u8, entry_len: usize,
+    files_json: *const u8, files_len: usize) -> *mut ResultHandle {
+    guarded_result(|| {
+        let Some(engine) = (unsafe { engine.as_mut() }) else {
+            return ResultHandle::error(INVALID_ARGUMENT, "null engine");
+        };
+        let entry = match unsafe { text(entry, entry_len) } {
+            Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
+        };
+        if files_len > 52 * 1024 * 1024 {
+            return ResultHandle::error(INVALID_ARGUMENT, "workspace JSON exceeds size limit");
+        }
+        let json = match unsafe { text(files_json, files_len) } {
+            Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
+        };
+        let files = match serde_json::from_str::<BTreeMap<String, String>>(json) {
+            Ok(files) => files,
+            Err(error) => return ResultHandle::error(INVALID_ARGUMENT, format!("invalid workspace: {error}")),
+        };
+        if files.len() > 512 || files.values().any(|source| source.len() > 1024 * 1024)
+            || files.values().map(String::len).sum::<usize>() > 8 * 1024 * 1024 {
+            return ResultHandle::error(INVALID_ARGUMENT, "workspace source limits exceeded");
+        }
+        execution_result(engine.0.run_workspace(entry, &files))
     })
 }
 

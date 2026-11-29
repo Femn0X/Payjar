@@ -33,3 +33,5 @@ Python-owned copies. Guest host modules remain restricted and the interpreter
 is not a sandbox. Packaging native wheels and publishing to PyPI are separate
 tasks; the source package intentionally requires an explicitly supplied native
 library and is not published.
+
+Run offline pjpm bundles by loading their JSON on the Python host and calling `engine.run_workspace(bundle['entry'], bundle['files'])`. Use a matching newly built native library. Older ABI v1 libraries continue to support the original single-source methods.

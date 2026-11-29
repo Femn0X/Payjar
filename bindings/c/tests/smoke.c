@@ -47,6 +47,20 @@ int main(void) {
     assert(pj_engine_reset(a) == PJ_OK);
     pj_result_free(run(a, "let x:Int = 3; println(x);", PJ_OK, "3\n"));
     pj_result_free(run(b, "println(x);", PJ_OK, "7\n"));
+    const char *entry = "main.pj";
+    const char *files = "{\"main.pj\":\"import Demo; public class main(@self) { println(answer()); }\","
+                        "\"Demo/init.pj\":\"package Demo; func answer() -> Int { return 73; }\"}";
+    pj_result *workspace = pj_run_workspace(a, (const uint8_t *)entry, strlen(entry),
+                                            (const uint8_t *)files, strlen(files));
+    assert(workspace != NULL);
+    assert(pj_result_kind(workspace) == PJ_OK);
+    assert(equals(pj_result_stdout(workspace), "73\n"));
+    pj_result_free(workspace);
+    const char *bad_json = "[]";
+    workspace = pj_run_workspace(a, (const uint8_t *)entry, strlen(entry),
+                                 (const uint8_t *)bad_json, strlen(bad_json));
+    assert(pj_result_kind(workspace) == PJ_INVALID_ARGUMENT);
+    pj_result_free(workspace);
     pj_engine_free(a);
     pj_engine_free(b);
     pj_engine_free(NULL);
