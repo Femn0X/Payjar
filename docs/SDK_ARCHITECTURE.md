@@ -49,3 +49,9 @@ python3 -m unittest discover -s tests -p 'test_pjpm.py'
 ```
 
 No WASM/WASI builds or bindings are included in this draft; dependency features remain unchanged.
+
+## Perch follow-up
+
+Native build and test workflow [46280784911](https://github.com/Femn0X/Payjar/actions/runs/46280784911) passed all nine build/test jobs at d6f5010; release was skipped. Perch returned probabilistic findings, not confirmed vulnerabilities. This follow-up replaces stderr-derived failure messages with direct diagnostics, distinguishes intentional language exceptions from internal panics, parses statement fragments without string wrapping, and addresses verified arithmetic and UTF-8 edge cases. Native random sampling now supports the full signed integer domain without overflow or modulo bias. Negative sleep durations are rejected; REPL terminates on stdin EOF. Regression tests are added, but these new changes require a fresh CI run.
+
+MD5/SHA-1-style legacy cryptographic APIs (where present) must not be used for authentication or password storage; removing hash algorithms would break existing source. Native OS command execution and arbitrary networking are intentional trusted CLI features, not available in the restricted SDK. These require explicit capability boundaries and a separate review rather than silently deleting them. Scanner results remain open until a new scan validates the changes.

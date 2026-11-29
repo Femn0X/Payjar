@@ -50,3 +50,53 @@ fn debug_and_file_execution() {
     assert!(engine.run_file(path).unwrap().stderr.contains("=== Parse OK ==="));
     assert_eq!(Payjar::version(), env!("CARGO_PKG_VERSION"));
 }
+
+#[test]
+fn nested_failure_restores_scope_and_preserves_output() {
+    let mut engine = Payjar::new();
+    engine.run_statements("let x:Int = 42; func broken() -> Null { let local:Int = 9; throw \"boom\"; }").unwrap();
+    let error = engine.run_statements("broken();").unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Runtime);
+    assert_eq!(error.message, "boom");
+    assert_eq!(engine.run_statements("println(x);").unwrap().stdout, "42\n");
+    assert!(!engine.run_statements("println(local);").unwrap().stderr.is_empty());
+}
+
+#[test]
+fn fragment_boundary_and_diagnostics_are_precise() {
+    let mut engine = Payjar::new();
+    assert_eq!(engine.run_statements("}").unwrap_err().kind, PayjarErrorKind::Parse);
+    let error = engine.run_statements("sqrt(-1);").unwrap_err();
+    assert_eq!(error.message, "math.sqrt: arg>=0");
+    assert_eq!(error.output.stderr, "math.sqrt: arg>=0\n");
+    assert_eq!(engine.run_statements("println(9223372036854775808);").unwrap_err().kind, PayjarErrorKind::Parse);
+}
+
+#[test]
+fn boundary_integer_arithmetic_does_not_wrap() {
+    let mut engine = Payjar::new();
+    let output = engine.run_statements(r#"
+        let low:Int = -9223372036854775807 - 1;
+        println(typeOf(abs(low)));
+        println(typeOf(-low));
+        println(low % -1);
+        println(typeOf(pow(2, 63)));
+        println(typeOf(math.lcm(9223372036854775807, 2)));
+        println(typeOf(math.floor(low, -1)));
+    "#).unwrap();
+    assert_eq!(output.stdout, "float\nfloat\n0\nfloat\nfloat\nfloat\n");
+}
+
+#[test]
+fn many_pass_tokens_do_not_recurse() {
+    let mut engine = Payjar::new();
+    let code = format!("{}println(1);", "pass ".repeat(100_000));
+    assert_eq!(engine.run_statements(&code).unwrap().stdout, "1\n");
+}
+
+#[test]
+fn language_throw_is_catchable() {
+    let mut engine = Payjar::new();
+    let output = engine.run_statements(r#"try { throw "boom"; } except (e) { println(e); } finally { println("done"); }"#).unwrap();
+    assert_eq!(output.stdout, "boom\ndone\n");
+}

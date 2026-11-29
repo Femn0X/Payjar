@@ -38,7 +38,7 @@ pub fn remove_comments(src: &str) -> String {
             // Block comment outside string
             i += 2;
             while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
-            i += 2;
+            i = (i + 2).min(n);
         } else {
             out.push(bytes[i]);
             i += 1;
@@ -81,6 +81,15 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn next_token(&mut self) -> Token {
+        loop {
+            let token = self.next_token_raw();
+            if token.typ != TokenType::Identifier || token.value != "pass" {
+                return token;
+            }
+        }
+    }
+
+    fn next_token_raw(&mut self) -> Token {
         // skip whitespace
         while self.pos < self.src.len() && self.cur().is_ascii_whitespace() { self.advance(); }
         if self.pos >= self.src.len() { return Token::new(TokenType::Eof, ""); }
@@ -136,7 +145,7 @@ impl<'a> Lexer<'a> {
                 "true"      => return Token::new(TokenType::Number, "1"),
                 "false"     => return Token::new(TokenType::Number, "0"),
                 "null"      => return Token::new(TokenType::Number, "0"),
-                "pass"      => return self.next_token(),
+                "pass"      => TokenType::Identifier,
                 "Int"       => TokenType::Int,
                 "Float"     => TokenType::Float,
                 "String"    => TokenType::Str,
@@ -245,8 +254,7 @@ impl<'a> Lexer<'a> {
                 if self.pos < self.src.len() { self.advance(); }
                 return Token::new(TokenType::RegexString, buf);
             } else {
-                pj_eprintln!("Lexer Error: No quote found after §");
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("Lexer Error: No quote found after §"));
             }
         }
 
@@ -305,8 +313,7 @@ impl<'a> Lexer<'a> {
                 else { Token::new(TokenType::GreaterThan, ">") }
             }
             _ => {
-                pj_eprintln!("Lexer Error: Invalid character 0x{:02x} '{}'", c, c as char);
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("Lexer Error: Invalid character 0x{:02x} '{}'", c, c as char));
             }
         }
     }

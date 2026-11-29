@@ -3,7 +3,7 @@
 //! panic hooks. Portable Result-based propagation is a later migration.
 use super::{collect_imports, detect_package, load_folder_package, run, tokenize, Env, Parser, BUILTIN_MODULE_NAMES};
 use std::cell::RefCell;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -55,6 +55,8 @@ impl fmt::Display for PayjarError {
 }
 impl std::error::Error for PayjarError {}
 
+pub(super) struct LanguageError(pub String);
+
 pub(super) struct Abort {
     kind: PayjarErrorKind,
     message: String,
@@ -69,13 +71,13 @@ thread_local! {
 pub(super) fn active() -> bool { CAPTURE.with(|slot| slot.borrow().is_some()) }
 
 pub(super) fn emit(stderr: bool, args: fmt::Arguments<'_>, newline: bool) {
-    // All arguments used by interpreter output are already evaluated.
     if active() {
+        let rendered = fmt::format(args);
         CAPTURE.with(|slot| {
             let mut slot = slot.borrow_mut();
             let capture = slot.as_mut().expect("active capture");
             let out = if stderr { &mut capture.output.stderr } else { &mut capture.output.stdout };
-            let _ = out.write_fmt(args);
+            out.push_str(&rendered);
             if newline { out.push('\n'); }
         });
     } else if stderr {
@@ -90,16 +92,15 @@ fn abort(kind: PayjarErrorKind, message: String) -> ! {
     // resume_unwind avoids invoking or changing the host's panic hook.
     std::panic::resume_unwind(Box::new(Abort { kind, message }))
 }
-pub(super) fn legacy_exit(code: i32) -> ! {
-    let details = CAPTURE.with(|slot| slot.borrow().as_ref().map(|capture| {
-        let message = capture.output.stderr.lines().last().map(str::to_owned)
-            .unwrap_or_else(|| format!("Payjar execution failed (status {code})"));
-        (capture.stage, message)
-    }));
-    match details {
-        Some((kind, message)) => abort(kind, message),
-        None => std::process::exit(code),
+/// Report the actual diagnostic rather than reconstructing it from previous stderr.
+pub(super) fn fail(message: String) -> ! {
+    let kind = CAPTURE.with(|slot| slot.borrow().as_ref().map(|capture| capture.stage));
+    if let Some(kind) = kind {
+        emit(true, format_args!("{message}"), true);
+        abort(kind, message);
     }
+    std::eprintln!("{message}");
+    std::process::exit(1)
 }
 pub(super) fn requested_exit(code: i32) -> ! {
     if active() { abort(PayjarErrorKind::ExitRequested(code), format!("Program requested exit({code})")); }
@@ -140,6 +141,10 @@ impl Payjar {
     /// result contains only that run's output. Local/package imports and
     /// host-facing operations are currently rejected explicitly.
     pub fn run(&mut self, source: &str) -> Result<ExecutionResult, PayjarError> {
+        self.execute(source, false)
+    }
+
+    fn execute(&mut self, source: &str, statements: bool) -> Result<ExecutionResult, PayjarError> {
         if active() {
             return Err(PayjarError { kind: PayjarErrorKind::Internal,
                 message: "Nested embedded executions on one thread are unsupported".into(),
@@ -163,7 +168,7 @@ impl Payjar {
             }
             let imports = collect_imports(&tokens);
             let mut parser = Parser::new(tokens);
-            let program = parser.parse_program();
+            let program = if statements { parser.parse_statements() } else { parser.parse_program() };
             if self.config.debug { emit(true, format_args!("=== Parse OK ==="), true); }
             stage(PayjarErrorKind::Runtime);
             for (name, _) in &imports {
@@ -183,10 +188,12 @@ impl Payjar {
             Err(payload) => {
                 let (kind, message) = if let Some(abort) = payload.downcast_ref::<Abort>() {
                     (abort.kind, abort.message.clone())
+                } else if let Some(error) = payload.downcast_ref::<LanguageError>() {
+                    (PayjarErrorKind::Runtime, error.0.clone())
                 } else if let Some(message) = payload.downcast_ref::<String>() {
-                    (capture.stage, message.clone())
+                    (PayjarErrorKind::Internal, message.clone())
                 } else if let Some(message) = payload.downcast_ref::<&str>() {
-                    (capture.stage, (*message).to_owned())
+                    (PayjarErrorKind::Internal, (*message).to_owned())
                 } else {
                     (PayjarErrorKind::Internal, "Unknown interpreter panic".into())
                 };
@@ -194,10 +201,10 @@ impl Payjar {
             }
         }
     }
-    /// Runs statements using the same main wrapper as the native REPL.
+    /// Parses and runs a statement fragment without requiring a main class.
     /// Use [Self::run] for complete files and top-level imports.
     pub fn run_statements(&mut self, statements: &str) -> Result<ExecutionResult, PayjarError> {
-        self.run(&format!("public class main(@self){{\n{statements}\n}}"))
+        self.execute(statements, true)
     }
     /// Reads a file selected by the Rust host and executes it as a complete program.
     /// This does not grant filesystem access to Payjar code or invoke pjpm.

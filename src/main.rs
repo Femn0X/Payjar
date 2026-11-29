@@ -20,7 +20,7 @@ fn cli() {
         io::stdout().flush().unwrap();
 
         let mut input = String::new();
-        if io::stdin().read_line(&mut input).is_err() {
+        if !matches!(io::stdin().read_line(&mut input), Ok(n) if n > 0) {
             println!();
             break;
         }

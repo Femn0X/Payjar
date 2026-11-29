@@ -557,8 +557,7 @@ pub fn install_cli_panic_hook() {
 /// This replaces the old pattern of `pj_eprintln!(...); process::exit(1);`,
 /// which killed the whole process immediately and could never be caught.
 pub fn runtime_error(msg: String) -> ! {
-    if sdk::active() { std::panic::resume_unwind(Box::new(msg)); }
-    panic!("{}", msg);
+    std::panic::resume_unwind(Box::new(sdk::LanguageError(msg)));
 }
 
 /// Recovers the `String` passed to `runtime_error` out of a caught panic's
@@ -566,7 +565,9 @@ pub fn runtime_error(msg: String) -> ! {
 /// originate from `runtime_error` (e.g. a genuine interpreter bug), so
 /// `except` still gets *something* sensible to work with either way.
 fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<String>() {
+    if let Some(error) = payload.downcast_ref::<sdk::LanguageError>() {
+        error.0.clone()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
         s.clone()
     } else if let Some(s) = payload.downcast_ref::<&str>() {
         s.to_string()
@@ -1135,7 +1136,7 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
                 }
                 "%" => {
                     if rv.as_int() == 0 { runtime_error(format!("Runtime Error: Modulo by zero")); }
-                    Value::Int(lv.as_int() % rv.as_int())
+                    Value::Int(lv.as_int().checked_rem(rv.as_int()).unwrap_or(0))
                 }
                 // Bugfix: these used to always compare via as_int() (even
                 // for two Floats), so e.g. `3.9 > 3.1` silently truncated
@@ -1194,7 +1195,7 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
                 "-" => match &v {
                     Value::Float(f) => Value::Float(-f),
                     Value::Comp(c)  => Value::Comp(Complex::new(-c.real, -c.imag)),
-                    _ => Value::Int(-v.as_int()),
+                    _ => v.as_int().checked_neg().map(Value::Int).unwrap_or_else(|| Value::Float(-(v.as_int() as f64))),
                 },
                 "not"|"!" => Value::Int(if !v.truthy() { 1 } else { 0 }),
                 _ => v,
@@ -1439,14 +1440,12 @@ fn run(env: &mut Env, program: &AstNode) {
 /// dying on the first mistyped line (see `interpret_repl`).
 fn run_catching(env: &mut Env, program: &AstNode) -> Result<(), String> {
     let saved_scope = Rc::clone(&env.scope);
-    let payload = std::panic::AssertUnwindSafe((&mut *env, program));
-    let result = std::panic::catch_unwind(move || {
-        let payload = payload;
-        let std::panic::AssertUnwindSafe((env, program)) = payload;
-        run(env, program);
-    });
-    env.scope = saved_scope;
-    result.map_err(panic_payload_to_string)
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(env, program)));
+    if let Err(payload) = result {
+        env.scope = saved_scope;
+        return Err(panic_payload_to_string(payload));
+    }
+    Ok(())
 }
 
 // ============================================================
@@ -1487,9 +1486,10 @@ fn collect_imports(tokens: &[Token]) -> Vec<(String, Option<String>)> {
                 i += 1;
                 let alias = if i < tokens.len() && tokens[i].typ == TokenType::As {
                     i += 1;
-                    let a = tokens[i].value.clone();
+                    let Some(token) = tokens.get(i) else { break; };
+                    if token.typ == TokenType::Eof { break; }
                     i += 1;
-                    Some(a)
+                    Some(token.value.clone())
                 } else { None };
                 // skip the trailing semicolon
                 if i < tokens.len() && tokens[i].typ == TokenType::Semicolon { i += 1; }

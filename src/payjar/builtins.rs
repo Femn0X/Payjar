@@ -11,8 +11,7 @@ pub use super::sqlite3::eval_sqlite3_builtin;
 macro_rules! need {
     ($args:expr, $n:expr) => {
         if $args.len() != $n {
-            pj_eprintln!("Expected {} arg(s), got {}", $n, $args.len());
-            super::sdk::legacy_exit(1);
+            super::sdk::fail(format!("Expected {} arg(s), got {}", $n, $args.len()));
         }
     };
 }
@@ -30,8 +29,8 @@ pub fn eval_math_builtin(name: &str, args: Vec<Value>) -> Value {
         _ => {}
     }
     match name {
-        "abs"   => { need!(args,1); match &args[0]{ Value::Int(i)=>Value::Int(i.abs()), Value::Comp(c)=>Value::Float((c.real*c.real+c.imag*c.imag).sqrt()), _=>Value::Float(args[0].as_float().abs()) } }
-        "sqrt"  => { need!(args,1); let x=args[0].as_float(); if x<0.0{pj_eprintln!("math.sqrt: arg>=0");super::sdk::legacy_exit(1);} Value::Float(x.sqrt()) }
+        "abs"   => { need!(args,1); match &args[0]{ Value::Int(i)=>i.checked_abs().map(Value::Int).unwrap_or_else(|| Value::Float((*i as f64).abs())), Value::Comp(c)=>Value::Float((c.real*c.real+c.imag*c.imag).sqrt()), _=>Value::Float(args[0].as_float().abs()) } }
+        "sqrt"  => { need!(args,1); let x=args[0].as_float(); if x<0.0{super::sdk::fail(format!("math.sqrt: arg>=0"));} Value::Float(x.sqrt()) }
         "cbrt"  => { need!(args,1); Value::Float(args[0].as_float().cbrt()) }
         "ceil"  => { need!(args,1); Value::Float(args[0].as_float().ceil()) }
         "round" => { need!(args,1); Value::Float(args[0].as_float().round()) }
@@ -40,15 +39,15 @@ pub fn eval_math_builtin(name: &str, args: Vec<Value>) -> Value {
         "sign"  => { need!(args,1); let x=args[0].as_float(); if x>0.0{Value::Int(1)}else if x<0.0{Value::Int(-1)}else{Value::Int(0)} }
         "floor" => match args.len() {
             1 => Value::Float(args[0].as_float().floor()),
-            2 => { let a=args[0].as_int(); let b=args[1].as_int(); if b==0{pj_eprintln!("math.floor: div by zero");super::sdk::legacy_exit(1);} Value::Int(a.div_euclid(b)) }
-            _ => { pj_eprintln!("math.floor() takes 1 or 2 args"); super::sdk::legacy_exit(1); }
+            2 => { let a=args[0].as_int(); let b=args[1].as_int(); if b==0{super::sdk::fail(format!("math.floor: div by zero"));} a.checked_div_euclid(b).map(Value::Int).unwrap_or_else(|| Value::Float(a as f64 / b as f64)) }
+            _ => { super::sdk::fail(format!("math.floor() takes 1 or 2 args")); }
         },
-        "pow"   => { need!(args,2); if let(Value::Int(b),Value::Int(e))=(&args[0],&args[1]){if *e>=0{return Value::Int(b.pow(*e as u32));}} Value::Float(args[0].as_float().powf(args[1].as_float())) }
+        "pow"   => { need!(args,2); if let(Value::Int(b),Value::Int(e))=(&args[0],&args[1]){if *e>=0 { if let Ok(exp) = u32::try_from(*e) { if let Some(value) = b.checked_pow(exp) { return Value::Int(value); } } }} Value::Float(args[0].as_float().powf(args[1].as_float())) }
         "exp"   => { need!(args,1); Value::Float(args[0].as_float().exp()) }
-        "ln"    => { need!(args,1); let x=args[0].as_float(); if x<=0.0{pj_eprintln!("math.ln: arg>0");super::sdk::legacy_exit(1);} Value::Float(x.ln()) }
-        "log"   => { need!(args,2); let x=args[0].as_float(); let b=args[1].as_float(); if x<=0.0||b<=0.0||b==1.0{pj_eprintln!("math.log: invalid");super::sdk::legacy_exit(1);} Value::Float(x.log(b)) }
-        "log2"  => { need!(args,1); let x=args[0].as_float(); if x<=0.0{pj_eprintln!("math.log2: arg>0");super::sdk::legacy_exit(1);} Value::Float(x.log2()) }
-        "log10" => { need!(args,1); let x=args[0].as_float(); if x<=0.0{pj_eprintln!("math.log10: arg>0");super::sdk::legacy_exit(1);} Value::Float(x.log10()) }
+        "ln"    => { need!(args,1); let x=args[0].as_float(); if x<=0.0{super::sdk::fail(format!("math.ln: arg>0"));} Value::Float(x.ln()) }
+        "log"   => { need!(args,2); let x=args[0].as_float(); let b=args[1].as_float(); if x<=0.0||b<=0.0||b==1.0{super::sdk::fail(format!("math.log: invalid"));} Value::Float(x.log(b)) }
+        "log2"  => { need!(args,1); let x=args[0].as_float(); if x<=0.0{super::sdk::fail(format!("math.log2: arg>0"));} Value::Float(x.log2()) }
+        "log10" => { need!(args,1); let x=args[0].as_float(); if x<=0.0{super::sdk::fail(format!("math.log10: arg>0"));} Value::Float(x.log10()) }
         "sin"   => { need!(args,1); Value::Float(args[0].as_float().sin()) }
         "cos"   => { need!(args,1); Value::Float(args[0].as_float().cos()) }
         "tan"   => { need!(args,1); Value::Float(args[0].as_float().tan()) }
@@ -64,14 +63,14 @@ pub fn eval_math_builtin(name: &str, args: Vec<Value>) -> Value {
         "hypot" => { need!(args,2); Value::Float(args[0].as_float().hypot(args[1].as_float())) }
         "isNan" => { need!(args,1); Value::Int(if args[0].as_float().is_nan(){1}else{0}) }
         "isInf" => { need!(args,1); Value::Int(if args[0].as_float().is_infinite(){1}else{0}) }
-        "min"   => { if args.is_empty(){pj_eprintln!("math.min: need args");super::sdk::legacy_exit(1);} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; Value::Float(vals.into_iter().fold(f64::INFINITY,f64::min)) }
-        "max"   => { if args.is_empty(){pj_eprintln!("math.max: need args");super::sdk::legacy_exit(1);} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; Value::Float(vals.into_iter().fold(f64::NEG_INFINITY,f64::max)) }
-        "sum"   => { if args.is_empty(){pj_eprintln!("math.sum: need args");super::sdk::legacy_exit(1);} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; let t:f64=vals.iter().sum(); if vals.iter().all(|x|x.fract()==0.0){Value::Int(t as i64)}else{Value::Float(t)} }
+        "min"   => { if args.is_empty(){super::sdk::fail(format!("math.min: need args"));} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; Value::Float(vals.into_iter().fold(f64::INFINITY,f64::min)) }
+        "max"   => { if args.is_empty(){super::sdk::fail(format!("math.max: need args"));} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; Value::Float(vals.into_iter().fold(f64::NEG_INFINITY,f64::max)) }
+        "sum"   => { if args.is_empty(){super::sdk::fail(format!("math.sum: need args"));} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; let t:f64=vals.iter().sum(); if vals.iter().all(|x|x.fract()==0.0){Value::Int(t as i64)}else{Value::Float(t)} }
         "clamp" => { need!(args,3); Value::Float(args[0].as_float().clamp(args[1].as_float(),args[2].as_float())) }
         "lerp"  => { need!(args,3); let a=args[0].as_float();let b=args[1].as_float();let t=args[2].as_float(); Value::Float(a+(b-a)*t) }
-        "gcd"   => { need!(args,2); let mut a=args[0].as_int().unsigned_abs();let mut b=args[1].as_int().unsigned_abs(); while b!=0{let t=b;b=a%b;a=t;} Value::Int(a as i64) }
-        "lcm"   => { need!(args,2); let a=args[0].as_int().unsigned_abs();let b=args[1].as_int().unsigned_abs(); if a==0||b==0{return Value::Int(0);} let mut ga=a;let mut gb=b; while gb!=0{let t=gb;gb=ga%gb;ga=t;} Value::Int((a/ga*b) as i64) }
-        _ => { pj_eprintln!("math.{}() not found", name); super::sdk::legacy_exit(1); }
+        "gcd"   => { need!(args,2); let mut a=args[0].as_int().unsigned_abs();let mut b=args[1].as_int().unsigned_abs(); while b!=0{let t=b;b=a%b;a=t;} i64::try_from(a).map(Value::Int).unwrap_or_else(|_| Value::Float(a as f64)) }
+        "lcm"   => { need!(args,2); let a=args[0].as_int().unsigned_abs();let b=args[1].as_int().unsigned_abs(); if a==0||b==0{return Value::Int(0);} let mut ga=a;let mut gb=b; while gb!=0{let t=gb;gb=ga%gb;ga=t;} { let value = (a/ga) as u128 * b as u128; i64::try_from(value).map(Value::Int).unwrap_or_else(|_| Value::Float(value as f64)) } }
+        _ => { super::sdk::fail(format!("math.{}() not found", name)); }
     }
 }
 
@@ -91,16 +90,16 @@ pub fn eval_cmath_builtin(name: &str, args: Vec<Value>) -> Value {
         "add"     => { need!(args,2); let (ar,ai)=unpack(&args[0]);let (br,bi)=unpack(&args[1]); mk(ar+br,ai+bi) }
         "sub"     => { need!(args,2); let (ar,ai)=unpack(&args[0]);let (br,bi)=unpack(&args[1]); mk(ar-br,ai-bi) }
         "mul"     => { need!(args,2); let (ar,ai)=unpack(&args[0]);let (br,bi)=unpack(&args[1]); mk(ar*br-ai*bi, ar*bi+ai*br) }
-        "div"     => { need!(args,2); let (ar,ai)=unpack(&args[0]);let (br,bi)=unpack(&args[1]); let d=br*br+bi*bi; if d==0.0{pj_eprintln!("cmath.div: division by zero");super::sdk::legacy_exit(1);} mk((ar*br+ai*bi)/d,(ai*br-ar*bi)/d) }
+        "div"     => { need!(args,2); let (ar,ai)=unpack(&args[0]);let (br,bi)=unpack(&args[1]); let d=br*br+bi*bi; if d==0.0{super::sdk::fail(format!("cmath.div: division by zero"));} mk((ar*br+ai*bi)/d,(ai*br-ar*bi)/d) }
         "sqrt"    => { need!(args,1); let (r,i)=unpack(&args[0]); let s = Complex::new(r,i).sqrt(); mk(s.real,s.imag) }
         "exp"     => { need!(args,1); let (r,i)=unpack(&args[0]); let er=r.exp(); mk(er*i.cos(),er*i.sin()) }
-        "ln"      => { need!(args,1); let (r,i)=unpack(&args[0]); let m=(r*r+i*i).sqrt(); if m==0.0{pj_eprintln!("cmath.ln: zero");super::sdk::legacy_exit(1);} mk(m.ln(),i.atan2(r)) }
+        "ln"      => { need!(args,1); let (r,i)=unpack(&args[0]); let m=(r*r+i*i).sqrt(); if m==0.0{super::sdk::fail(format!("cmath.ln: zero"));} mk(m.ln(),i.atan2(r)) }
         "pow"     => { need!(args,2); let (ar,ai)=unpack(&args[0]);let (br,bi)=unpack(&args[1]); let r = Complex::new(ar,ai).powc(Complex::new(br,bi)); mk(r.real,r.imag) }
         "sin"     => { need!(args,1); let (r,i)=unpack(&args[0]); mk(r.sin()*i.cosh(), r.cos()*i.sinh()) }
         "cos"     => { need!(args,1); let (r,i)=unpack(&args[0]); mk(r.cos()*i.cosh(),-r.sin()*i.sinh()) }
         "polar"   => { need!(args,2); let r=args[0].as_float();let theta=args[1].as_float(); mk(r*theta.cos(),r*theta.sin()) }
         "toString"=> { need!(args,1); let (r,i)=unpack(&args[0]); Value::Str(Complex::new(r,i).to_display()) }
-        _ => { pj_eprintln!("cmath.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("cmath.{}() not found", name)); }
     }
 }
 
@@ -169,33 +168,33 @@ pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
             let s = args[0].to_string_repr();
             match serde_json::from_str::<serde_json::Value>(&s) {
                 Ok(j)  => json_to_val(&j),
-                Err(e) => { pj_eprintln!("json.parse error: {}", e); super::sdk::legacy_exit(1); }
+                Err(e) => { super::sdk::fail(format!("json.parse error: {}", e)); }
             }
         }
         "readFile" => {
             need!(args,1);
             let path = args[0].to_string_repr();
             let s = fs::read_to_string(&path).unwrap_or_else(|e| {
-                pj_eprintln!("json.readFile: cannot read '{}': {}", path, e); super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("json.readFile: cannot read '{}': {}", path, e));
             });
             match serde_json::from_str::<serde_json::Value>(&s) {
                 Ok(j)  => json_to_val(&j),
-                Err(e) => { pj_eprintln!("json.readFile parse error: {}", e); super::sdk::legacy_exit(1); }
+                Err(e) => { super::sdk::fail(format!("json.readFile parse error: {}", e)); }
             }
         }
         "writeFile" => {
-            if args.len() < 2 { pj_eprintln!("json.writeFile takes 2 args"); super::sdk::legacy_exit(1); }
+            if args.len() < 2 { super::sdk::fail(format!("json.writeFile takes 2 args")); }
             let path = args[0].to_string_repr();
             let pretty = args.len() >= 3 && args[2].as_int() != 0;
             let j = val_to_json(&args[1]);
             let s = if pretty { serde_json::to_string_pretty(&j) } else { serde_json::to_string(&j) }
                 .unwrap_or_default();
             fs::write(&path, s).unwrap_or_else(|e| {
-                pj_eprintln!("json.writeFile: cannot write '{}': {}", path, e); super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("json.writeFile: cannot write '{}': {}", path, e));
             });
             Value::Null
         }
-        _ => { pj_eprintln!("json.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("json.{}() not found", name)); }
     }
 }
 
@@ -211,7 +210,7 @@ pub fn eval_os_builtin(name: &str, args: Vec<Value>) -> Value {
         "listdir" => {
             let path = if args.is_empty() { ".".to_string() } else { args[0].to_string_repr() };
             let entries: Vec<Value> = fs::read_dir(&path).unwrap_or_else(|e| {
-                pj_eprintln!("os.listdir: {}", e); super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("os.listdir: {}", e));
             }).flatten()
             .map(|e| Value::Str(e.file_name().to_string_lossy().to_string()))
             .collect();
@@ -226,14 +225,14 @@ pub fn eval_os_builtin(name: &str, args: Vec<Value>) -> Value {
         "rename"   => { need!(args,2); fs::rename(args[0].to_string_repr(), args[1].to_string_repr()).ok(); Value::Null }
         "copy"     => { need!(args,2); fs::copy(args[0].to_string_repr(), args[1].to_string_repr()).ok(); Value::Null }
         "system"   => { need!(args,1); let r = Command::new("sh").arg("-c").arg(args[0].to_string_repr()).status().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1); Value::Int(r as i64) }
-        "popen"    => { need!(args,1); let out = Command::new("sh").arg("-c").arg(args[0].to_string_repr()).output().unwrap_or_else(|e|{pj_eprintln!("os.popen: {}",e);super::sdk::legacy_exit(1);}); Value::Str(String::from_utf8_lossy(&out.stdout).trim_end().to_string()) }
-        "exit"     => { let code=if !args.is_empty(){args[0].as_int() as i32}else{0}; super::sdk::legacy_exit(code); }
+        "popen"    => { need!(args,1); let out = Command::new("sh").arg("-c").arg(args[0].to_string_repr()).output().unwrap_or_else(|e|{super::sdk::fail(format!("os.popen: {}",e));}); Value::Str(String::from_utf8_lossy(&out.stdout).trim_end().to_string()) }
+        "exit"     => { let code=if !args.is_empty(){args[0].as_int() as i32}else{0}; super::sdk::requested_exit(code); }
         "args"     => { let a: Vec<Value>=std::env::args().map(Value::Str).collect(); Value::List(Rc::new(RefCell::new(a))) }
         "pathJoin" => { if args.is_empty(){return Value::Str(String::new());} let mut p=std::path::PathBuf::from(args[0].to_string_repr()); for a in &args[1..]{p.push(a.to_string_repr());} Value::Str(p.display().to_string()) }
         "basename" => { need!(args,1); Value::Str(std::path::Path::new(&args[0].to_string_repr()).file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default()) }
         "dirname"  => { need!(args,1); Value::Str(std::path::Path::new(&args[0].to_string_repr()).parent().map(|p|p.display().to_string()).unwrap_or_default()) }
         "absPath"  => { need!(args,1); Value::Str(fs::canonicalize(args[0].to_string_repr()).map(|p|p.display().to_string()).unwrap_or_else(|_|args[0].to_string_repr())) }
-        _ => { pj_eprintln!("os.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("os.{}() not found", name)); }
     }
 }
 
@@ -245,12 +244,12 @@ pub fn eval_sys_builtin(name: &str, args: Vec<Value>) -> Value {
         "platform" => Value::Str(std::env::consts::OS.to_string()),
         "arch"     => Value::Str(std::env::consts::ARCH.to_string()),
         "argv"     => { let a: Vec<Value>=std::env::args().map(Value::Str).collect(); Value::List(Rc::new(RefCell::new(a))) }
-        "exit"     => { let code=if !args.is_empty(){args[0].as_int() as i32}else{0}; super::sdk::legacy_exit(code); }
+        "exit"     => { let code=if !args.is_empty(){args[0].as_int() as i32}else{0}; super::sdk::requested_exit(code); }
         "version"  => Value::Str("Payjar 1.4.0-beta".to_string()),
         "stdin"    => { let mut l=String::new(); io::stdin().lock().read_line(&mut l).ok(); if l.ends_with('\n'){l.pop();} Value::Str(l) }
         "stdout"   => { need!(args,1); pj_print!("{}",args[0].to_string_repr()); io::stdout().flush().ok(); Value::Null }
         "stderr"   => { need!(args,1); pj_eprint!("{}",args[0].to_string_repr()); Value::Null }
-        _ => { pj_eprintln!("sys.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("sys.{}() not found", name)); }
     }
 }
 
@@ -262,8 +261,8 @@ pub fn eval_time_builtin(name: &str, args: Vec<Value>) -> Value {
     match name {
         "now"   => Value::Float(SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).unwrap_or(0.0)),
         "nowMs" => Value::Int(SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_millis() as i64).unwrap_or(0)),
-        "sleep" => { need!(args,1); let ms=args[0].as_float(); std::thread::sleep(Duration::from_millis((ms*1000.0) as u64)); Value::Null }
-        "sleepMs"=>{ need!(args,1); std::thread::sleep(Duration::from_millis(args[0].as_int() as u64)); Value::Null }
+        "sleep" => { need!(args,1); let seconds = args[0].as_float(); let duration = Duration::try_from_secs_f64(seconds).unwrap_or_else(|_| super::sdk::fail("time.sleep: invalid duration".into())); std::thread::sleep(duration); Value::Null }
+        "sleepMs"=>{ need!(args,1); let millis = u64::try_from(args[0].as_int()).unwrap_or_else(|_| super::sdk::fail("time.sleepMs: invalid duration".into())); std::thread::sleep(Duration::from_millis(millis)); Value::Null }
         "format"=> {
             // time.format(timestamp_secs, "format_string") — basic formatting
             need!(args,1);
@@ -290,7 +289,7 @@ pub fn eval_time_builtin(name: &str, args: Vec<Value>) -> Value {
             pj_eprintln!("time.timestamp: use time.now() for current timestamp; parsing not yet supported");
             Value::Int(0)
         }
-        _ => { pj_eprintln!("time.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("time.{}() not found", name)); }
     }
 }
 
@@ -310,7 +309,7 @@ pub fn eval_base64_builtin(name: &str, args: Vec<Value>) -> Value {
             let s = args[0].to_string_repr();
             match STANDARD.decode(s.trim()) {
                 Ok(b)  => Value::Str(String::from_utf8_lossy(&b).to_string()),
-                Err(e) => { pj_eprintln!("base64.decode error: {}", e); super::sdk::legacy_exit(1); }
+                Err(e) => { super::sdk::fail(format!("base64.decode error: {}", e)); }
             }
         }
         "encodeBytes" => {
@@ -318,9 +317,9 @@ pub fn eval_base64_builtin(name: &str, args: Vec<Value>) -> Value {
             if let Value::List(l) = &args[0] {
                 let bytes: Vec<u8> = l.borrow().iter().map(|v| v.as_int() as u8).collect();
                 Value::Str(STANDARD.encode(&bytes))
-            } else { pj_eprintln!("base64.encodeBytes: need list"); super::sdk::legacy_exit(1); }
+            } else { super::sdk::fail(format!("base64.encodeBytes: need list")); }
         }
-        _ => { pj_eprintln!("base64.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("base64.{}() not found", name)); }
     }
 }
 
@@ -349,11 +348,11 @@ pub fn eval_hash_builtin(name: &str, args: Vec<Value>) -> Value {
         "sha256File" => {
             need!(args,1);
             let path = args[0].to_string_repr();
-            let data = fs::read(&path).unwrap_or_else(|e| { pj_eprintln!("hash.sha256File: {}", e); super::sdk::legacy_exit(1); });
+            let data = fs::read(&path).unwrap_or_else(|e| { super::sdk::fail(format!("hash.sha256File: {}", e)); });
             let mut h = Sha256::new(); h.update(&data);
             Value::Str(format!("{:x}", h.finalize()))
         }
-        _ => { pj_eprintln!("hash.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("hash.{}() not found", name)); }
     }
 }
 
@@ -366,20 +365,20 @@ pub fn eval_regex_builtin(name: &str, args: Vec<Value>) -> Value {
         "test" => {
             need!(args,2);
             let pat = args[0].to_string_repr(); let txt = args[1].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.test: invalid pattern '{}': {}",pat,e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.test: invalid pattern '{}': {}",pat,e));});
             Value::Int(if re.is_match(&txt){1}else{0})
         }
         "match" => {
             need!(args,2);
             let pat = args[0].to_string_repr(); let txt = args[1].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.match: {}",e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.match: {}",e));});
             match re.find(&txt) { Some(m) => Value::Str(m.as_str().to_string()), None => Value::Null }
         }
         "matchGroup" => {
             // regex.matchGroup(pattern, text) → list of capture groups
             need!(args,2);
             let pat = args[0].to_string_repr(); let txt = args[1].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.matchGroup: {}",e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.matchGroup: {}",e));});
             match re.captures(&txt) {
                 None => Value::Null,
                 Some(caps) => {
@@ -394,14 +393,14 @@ pub fn eval_regex_builtin(name: &str, args: Vec<Value>) -> Value {
         "findAll" => {
             need!(args,2);
             let pat = args[0].to_string_repr(); let txt = args[1].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.findAll: {}",e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.findAll: {}",e));});
             let items: Vec<Value> = re.find_iter(&txt).map(|m| Value::Str(m.as_str().to_string())).collect();
             Value::List(Rc::new(RefCell::new(items)))
         }
         "findAllGroups" => {
             need!(args,2);
             let pat = args[0].to_string_repr(); let txt = args[1].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.findAllGroups: {}",e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.findAllGroups: {}",e));});
             let items: Vec<Value> = re.captures_iter(&txt).map(|caps| {
                 let groups: Vec<Value> = caps.iter().map(|m| match m {
                     Some(s) => Value::Str(s.as_str().to_string()), None => Value::Null,
@@ -413,19 +412,19 @@ pub fn eval_regex_builtin(name: &str, args: Vec<Value>) -> Value {
         "replace" => {
             need!(args,3);
             let pat = args[0].to_string_repr(); let rep = args[1].to_string_repr(); let txt = args[2].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.replace: {}",e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.replace: {}",e));});
             Value::Str(re.replace(&txt, rep.as_str()).to_string())
         }
         "replaceAll" => {
             need!(args,3);
             let pat = args[0].to_string_repr(); let rep = args[1].to_string_repr(); let txt = args[2].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.replaceAll: {}",e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.replaceAll: {}",e));});
             Value::Str(re.replace_all(&txt, rep.as_str()).to_string())
         }
         "split" => {
             need!(args,2);
             let pat = args[0].to_string_repr(); let txt = args[1].to_string_repr();
-            let re = Regex::new(&pat).unwrap_or_else(|e|{pj_eprintln!("regex.split: {}",e);super::sdk::legacy_exit(1);});
+            let re = Regex::new(&pat).unwrap_or_else(|e|{super::sdk::fail(format!("regex.split: {}",e));});
             let parts: Vec<Value> = re.split(&txt).map(|s| Value::Str(s.to_string())).collect();
             Value::List(Rc::new(RefCell::new(parts)))
         }
@@ -433,7 +432,7 @@ pub fn eval_regex_builtin(name: &str, args: Vec<Value>) -> Value {
             need!(args,1);
             Value::Int(if Regex::new(&args[0].to_string_repr()).is_ok(){1}else{0})
         }
-        _ => { pj_eprintln!("regex.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("regex.{}() not found", name)); }
     }
 }
 
@@ -442,19 +441,31 @@ pub fn eval_regex_builtin(name: &str, args: Vec<Value>) -> Value {
 // ============================================================
 pub fn eval_random_builtin(name: &str, args: Vec<Value>) -> Value {
     fn rng() -> u64 {
-        // OS-provided CSPRNG (was: clock-seeded LCG, predictable)
         let mut b = [0u8; 8];
-        getrandom::getrandom(&mut b).expect("OS RNG unavailable");
+        if let Err(error) = getrandom::getrandom(&mut b) {
+            super::sdk::fail(format!("random: operating-system RNG unavailable: {error}"));
+        }
         u64::from_le_bytes(b)
     }
+    fn sample_below(width: u128) -> u128 {
+        let domain = 1u128 << 64;
+        let limit = domain - domain % width;
+        loop {
+            let value = u128::from(rng());
+            if value < limit { return value % width; }
+        }
+    }
+    fn unit_float() -> f64 {
+        (rng() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
     match name {
-        "randint"   => { need!(args,2); let lo=args[0].as_int();let hi=args[1].as_int(); if lo>hi{pj_eprintln!("random.randint: lo>hi");super::sdk::legacy_exit(1);} Value::Int(lo+(rng()%(hi-lo+1) as u64) as i64) }
-        "random"    => Value::Float(rng() as f64 / u64::MAX as f64),
-        "randFloat" => { need!(args,2); let lo=args[0].as_float();let hi=args[1].as_float(); Value::Float(lo+(rng() as f64/u64::MAX as f64)*(hi-lo)) }
-        "choice"    => { need!(args,1); if let Value::List(ref l)=args[0]{ let b=l.borrow(); if b.is_empty(){pj_eprintln!("random.choice: empty list");super::sdk::legacy_exit(1);} b[(rng() as usize)%b.len()].clone() }else{pj_eprintln!("random.choice: need list");super::sdk::legacy_exit(1);} }
-        "shuffle"   => { need!(args,1); if let Value::List(ref l)=args[0]{ let mut b=l.borrow_mut(); for i in (1..b.len()).rev(){let j=(rng() as usize)%(i+1);b.swap(i,j);} Value::Null }else{pj_eprintln!("random.shuffle: need list");super::sdk::legacy_exit(1);} }
+        "randint"   => { need!(args,2); let lo=args[0].as_int();let hi=args[1].as_int(); if lo>hi{super::sdk::fail(format!("random.randint: lo>hi"));} { let width = (i128::from(hi) - i128::from(lo) + 1) as u128; Value::Int((i128::from(lo) + sample_below(width) as i128) as i64) } }
+        "random"    => Value::Float(unit_float()),
+        "randFloat" => { need!(args,2); let lo=args[0].as_float();let hi=args[1].as_float(); { let fraction = unit_float(); Value::Float(lo * (1.0 - fraction) + hi * fraction) } }
+        "choice"    => { need!(args,1); if let Value::List(ref l)=args[0]{ let b=l.borrow(); if b.is_empty(){super::sdk::fail(format!("random.choice: empty list"));} b[sample_below(b.len() as u128) as usize].clone() }else{super::sdk::fail(format!("random.choice: need list"));} }
+        "shuffle"   => { need!(args,1); if let Value::List(ref l)=args[0]{ let mut b=l.borrow_mut(); for i in (1..b.len()).rev(){let j=sample_below((i+1) as u128) as usize;b.swap(i,j);} Value::Null }else{super::sdk::fail(format!("random.shuffle: need list"));} }
         "seed"      => Value::Null,
-        _ => { pj_eprintln!("random.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("random.{}() not found", name)); }
     }
 }
 
@@ -544,7 +555,7 @@ pub fn eval_gui_builtin(name: &str, args: Vec<Value>) -> Value {
             let (title, msg) = match args.len() {
                 1 => ("Payjar".to_string(), args[0].to_string_repr()),
                 2 => (args[0].to_string_repr(), args[1].to_string_repr()),
-                _ => { pj_eprintln!("gui.{}() takes 1 or 2 args", name); super::sdk::legacy_exit(1); }
+                _ => { super::sdk::fail(format!("gui.{}() takes 1 or 2 args", name)); }
             };
             let t2=title.clone(); let m2=msg.clone();
             spawn_wait(&title, [360.0,180.0], AlertApp { title: t2, msg: m2, done: false });
@@ -585,13 +596,13 @@ pub fn eval_gui_builtin(name: &str, args: Vec<Value>) -> Value {
             let (title, msg) = match args.len() {
                 1 => ("Payjar".to_string(), args[0].to_string_repr()),
                 2 => (args[0].to_string_repr(), args[1].to_string_repr()),
-                _ => { pj_eprintln!("gui.notify() takes 1 or 2 args"); super::sdk::legacy_exit(1); }
+                _ => { super::sdk::fail(format!("gui.notify() takes 1 or 2 args")); }
             };
             let t2=title.clone(); let m2=msg.clone();
             spawn_wait(&title, [360.0,140.0], NotifyApp { title: t2, msg: m2, start: std::time::Instant::now() });
             Value::Null
         }
-        _ => { pj_eprintln!("gui.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("gui.{}() not found", name)); }
     }
 }
 
@@ -609,8 +620,7 @@ pub fn eval_builtin_or_func(
         // Python-inspired dir(): list visible names, or fields/methods of an object.
         "dir" => {
             if args.len() > 1 {
-                pj_eprintln!("dir() takes 0 or 1 argument");
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("dir() takes 0 or 1 argument"));
             }
             let mut names: Vec<String> = if args.is_empty() {
                 let mut visible = std::collections::BTreeSet::new();
@@ -652,31 +662,31 @@ pub fn eval_builtin_or_func(
         "toInt"   => { need!(args,1); match &args[0]{ Value::Str(s)=>Value::Int(s.trim().parse().unwrap_or(0)), v=>Value::Int(v.as_int()) } }
         "toFloat" => { need!(args,1); Value::Float(args[0].as_float()) }
         "toComplex" => { need!(args,2); Value::Comp(Complex::new(args[0].as_float(), args[1].as_float())) }
-        "pow"     => { need!(args,2); if let(Value::Int(b),Value::Int(e))=(&args[0],&args[1]){if *e>=0{return Value::Int(b.pow(*e as u32));}} Value::Float(args[0].as_float().powf(args[1].as_float())) }
-        "print"   => { if args.len()>1{pj_eprintln!("print() 0-1 arg");super::sdk::legacy_exit(1);} if let Some(v)=args.get(0){v.print();} Value::Null }
-        "println" => { if args.len()>1{pj_eprintln!("println() 0-1 arg");super::sdk::legacy_exit(1);} if let Some(v)=args.get(0){v.print();} pj_println!(); Value::Null }
+        "pow"     => { need!(args,2); if let(Value::Int(b),Value::Int(e))=(&args[0],&args[1]){if *e>=0 { if let Ok(exp) = u32::try_from(*e) { if let Some(value) = b.checked_pow(exp) { return Value::Int(value); } } }} Value::Float(args[0].as_float().powf(args[1].as_float())) }
+        "print"   => { if args.len()>1{super::sdk::fail(format!("print() 0-1 arg"));} if let Some(v)=args.get(0){v.print();} Value::Null }
+        "println" => { if args.len()>1{super::sdk::fail(format!("println() 0-1 arg"));} if let Some(v)=args.get(0){v.print();} pj_println!(); Value::Null }
         "len"     => { need!(args,1); match &args[0]{ Value::Str(s)=>Value::Int(s.chars().count() as i64), Value::List(l)=>Value::Int(l.borrow().len() as i64), _=>Value::Int(0) } }
-        "strLen"  => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Int(s.chars().count() as i64)}else{pj_eprintln!("strLen: string");super::sdk::legacy_exit(1);} }
-        "charAt"  => { need!(args,2); if let Value::Str(s)=&args[0]{ let ch:Vec<char>=s.chars().collect(); let mut i=args[1].as_int(); if i<0{i=ch.len() as i64+i;} if i<0||i>=ch.len() as i64{pj_eprintln!("charAt: out of range");super::sdk::legacy_exit(1);} Value::Str(ch[i as usize].to_string()) }else{pj_eprintln!("charAt: string");super::sdk::legacy_exit(1);} }
-        "strSlice"      => { if args.len()<2{pj_eprintln!("strSlice: 2-3 args");super::sdk::legacy_exit(1);} if let Value::Str(s)=&args[0]{ let ch:Vec<char>=s.chars().collect();let n=ch.len() as i64; let mut a=args[1].as_int();let mut b=if args.len()>=3{args[2].as_int()}else{n}; if a<0{a=n+a;} if b<0{b=n+b;} a=a.clamp(0,n);b=b.clamp(0,n);if a>b{a=b;} Value::Str(ch[a as usize..b as usize].iter().collect()) }else{pj_eprintln!("strSlice: string");super::sdk::legacy_exit(1);} }
-        "strContains"   => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.contains(p.as_str()){1}else{0})}else{pj_eprintln!("strContains: strings");super::sdk::legacy_exit(1);} }
-        "strReplace"    => { need!(args,3); if let(Value::Str(s),Value::Str(f),Value::Str(t))=(&args[0],&args[1],&args[2]){Value::Str(s.replace(f.as_str(),t.as_str()))}else{pj_eprintln!("strReplace: strings");super::sdk::legacy_exit(1);} }
-        "strSplit"      => { need!(args,2); if let(Value::Str(s),Value::Str(d))=(&args[0],&args[1]){ let items:Vec<Value>=if d.is_empty(){s.chars().map(|c|Value::Str(c.to_string())).collect()}else{s.split(d.as_str()).map(|p|Value::Str(p.to_string())).collect()}; Value::List(Rc::new(RefCell::new(items))) }else{pj_eprintln!("strSplit: strings");super::sdk::legacy_exit(1);} }
-        "strTrim"       => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Str(s.trim().to_string())}else{pj_eprintln!("strTrim: string");super::sdk::legacy_exit(1);} }
-        "strUpper"      => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Str(s.to_uppercase())}else{pj_eprintln!("strUpper: string");super::sdk::legacy_exit(1);} }
-        "strLower"      => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Str(s.to_lowercase())}else{pj_eprintln!("strLower: string");super::sdk::legacy_exit(1);} }
-        "strStartsWith" => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.starts_with(p.as_str()){1}else{0})}else{pj_eprintln!("strStartsWith: strings");super::sdk::legacy_exit(1);} }
-        "strEndsWith"   => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.ends_with(p.as_str()){1}else{0})}else{pj_eprintln!("strEndsWith: strings");super::sdk::legacy_exit(1);} }
-        "readFile"      => { need!(args,1); if let Value::Str(p)=&args[0]{Value::Str(fs::read_to_string(p).unwrap_or_default())}else{pj_eprintln!("readFile: string");super::sdk::legacy_exit(1);} }
-        "writeFile"     => { need!(args,2); if let Value::Str(p)=&args[0]{ fs::write(p,args[1].to_string_repr()).unwrap_or_else(|_|{pj_eprintln!("writeFile: failed");super::sdk::legacy_exit(1);}); Value::Null }else{pj_eprintln!("writeFile: string");super::sdk::legacy_exit(1);} }
-        "appendFile"    => { need!(args,2); if let Value::Str(p)=&args[0]{ use std::io::Write as _; let mut f=std::fs::OpenOptions::new().append(true).create(true).open(p).unwrap_or_else(|_|{pj_eprintln!("appendFile: failed");super::sdk::legacy_exit(1);}); f.write_all(args[1].to_string_repr().as_bytes()).ok(); Value::Null }else{pj_eprintln!("appendFile: string");super::sdk::legacy_exit(1);} }
+        "strLen"  => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Int(s.chars().count() as i64)}else{super::sdk::fail(format!("strLen: string"));} }
+        "charAt"  => { need!(args,2); if let Value::Str(s)=&args[0]{ let ch:Vec<char>=s.chars().collect(); let mut i=args[1].as_int(); if i<0{i=ch.len() as i64+i;} if i<0||i>=ch.len() as i64{super::sdk::fail(format!("charAt: out of range"));} Value::Str(ch[i as usize].to_string()) }else{super::sdk::fail(format!("charAt: string"));} }
+        "strSlice"      => { if args.len()<2{super::sdk::fail(format!("strSlice: 2-3 args"));} if let Value::Str(s)=&args[0]{ let ch:Vec<char>=s.chars().collect();let n=ch.len() as i64; let mut a=args[1].as_int();let mut b=if args.len()>=3{args[2].as_int()}else{n}; if a<0{a=n+a;} if b<0{b=n+b;} a=a.clamp(0,n);b=b.clamp(0,n);if a>b{a=b;} Value::Str(ch[a as usize..b as usize].iter().collect()) }else{super::sdk::fail(format!("strSlice: string"));} }
+        "strContains"   => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.contains(p.as_str()){1}else{0})}else{super::sdk::fail(format!("strContains: strings"));} }
+        "strReplace"    => { need!(args,3); if let(Value::Str(s),Value::Str(f),Value::Str(t))=(&args[0],&args[1],&args[2]){Value::Str(s.replace(f.as_str(),t.as_str()))}else{super::sdk::fail(format!("strReplace: strings"));} }
+        "strSplit"      => { need!(args,2); if let(Value::Str(s),Value::Str(d))=(&args[0],&args[1]){ let items:Vec<Value>=if d.is_empty(){s.chars().map(|c|Value::Str(c.to_string())).collect()}else{s.split(d.as_str()).map(|p|Value::Str(p.to_string())).collect()}; Value::List(Rc::new(RefCell::new(items))) }else{super::sdk::fail(format!("strSplit: strings"));} }
+        "strTrim"       => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Str(s.trim().to_string())}else{super::sdk::fail(format!("strTrim: string"));} }
+        "strUpper"      => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Str(s.to_uppercase())}else{super::sdk::fail(format!("strUpper: string"));} }
+        "strLower"      => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Str(s.to_lowercase())}else{super::sdk::fail(format!("strLower: string"));} }
+        "strStartsWith" => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.starts_with(p.as_str()){1}else{0})}else{super::sdk::fail(format!("strStartsWith: strings"));} }
+        "strEndsWith"   => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.ends_with(p.as_str()){1}else{0})}else{super::sdk::fail(format!("strEndsWith: strings"));} }
+        "readFile"      => { need!(args,1); if let Value::Str(p)=&args[0]{Value::Str(fs::read_to_string(p).unwrap_or_default())}else{super::sdk::fail(format!("readFile: string"));} }
+        "writeFile"     => { need!(args,2); if let Value::Str(p)=&args[0]{ fs::write(p,args[1].to_string_repr()).unwrap_or_else(|_|{super::sdk::fail(format!("writeFile: failed"));}); Value::Null }else{super::sdk::fail(format!("writeFile: string"));} }
+        "appendFile"    => { need!(args,2); if let Value::Str(p)=&args[0]{ use std::io::Write as _; let mut f=std::fs::OpenOptions::new().append(true).create(true).open(p).unwrap_or_else(|_|{super::sdk::fail(format!("appendFile: failed"));}); f.write_all(args[1].to_string_repr().as_bytes()).ok(); Value::Null }else{super::sdk::fail(format!("appendFile: string"));} }
         "exit"          => { super::sdk::requested_exit(if !args.is_empty(){args[0].as_int() as i32}else{0}); }
         "listLen"       => { need!(args,1); match &args[0]{ Value::List(l)=>Value::Int(l.borrow().len() as i64), _=>Value::Int(0) } }
         "typeOf"        => { need!(args,1); Value::Str(match &args[0]{ Value::Int(_)=>"int", Value::Float(_)=>"float", Value::Str(_)=>"str", Value::Null=>"null", Value::Object(_)=>"object", Value::List(_)=>"list", Value::Comp(_)=>"complex", Value::Map(_)=>"map", Value::Task(_)=>"task", Value::Enum(_,_)=>"enum" }.to_string()) }
         "readi"         => { need!(args,1); pj_print!("{}",args[0].to_string_repr()); io::stdout().flush().ok(); let mut l=String::new(); io::stdin().lock().read_line(&mut l).ok(); Value::Int(l.trim().parse().unwrap_or(0)) }
         "readf"         => { need!(args,1); pj_print!("{}",args[0].to_string_repr()); io::stdout().flush().ok(); let mut l=String::new(); io::stdin().lock().read_line(&mut l).ok(); Value::Float(l.trim().parse().unwrap_or(0.0)) }
         "readln"        => { let p=if args.len()==1{args[0].to_string_repr()}else{String::new()}; pj_print!("{}",p); io::stdout().flush().ok(); let mut l=String::new(); io::stdin().lock().read_line(&mut l).ok(); if l.ends_with('\n'){l.pop();} if l.ends_with('\r'){l.pop();} Value::Str(l) }
-        "range"         => { let(start,end,step)=match args.len(){1=>(0,args[0].as_int(),1),2=>(args[0].as_int(),args[1].as_int(),1),3=>(args[0].as_int(),args[1].as_int(),args[2].as_int()),_=>{pj_eprintln!("range() 1-3 args");super::sdk::legacy_exit(1);}}; if step==0{pj_eprintln!("range: step!=0");super::sdk::legacy_exit(1);} let mut items=Vec::new();let mut i=start; while if step>0{i<end}else{i>end}{items.push(Value::Int(i));i+=step;} Value::List(Rc::new(RefCell::new(items))) }
+        "range"         => { let(start,end,step)=match args.len(){1=>(0,args[0].as_int(),1),2=>(args[0].as_int(),args[1].as_int(),1),3=>(args[0].as_int(),args[1].as_int(),args[2].as_int()),_=>{super::sdk::fail(format!("range() 1-3 args"));}}; if step==0{super::sdk::fail(format!("range: step!=0"));} let mut items=Vec::new();let mut i=start; while if step>0{i<end}else{i>end}{items.push(Value::Int(i)); let Some(next) = i.checked_add(step) else { break; }; i = next;} Value::List(Rc::new(RefCell::new(items))) }
         _ => {
             if matches!(name,"abs"|"sqrt"|"cbrt"|"floor"|"ceil"|"round"|"sum"|"min"|"max"|"ln"|"log"|"log2"|"log10"|"sin"|"cos"|"tan"|"asin"|"acos"|"atan"|"atan2"|"sinh"|"cosh"|"tanh"|"exp"|"hypot"|"sign"|"clamp"|"lerp"|"isNan"|"isInf"|"toRad"|"toDeg"|"trunc"|"fract"|"gcd"|"lcm"){ return eval_math_builtin(name, args); }
             if matches!(name,"randint"|"randFloat"|"choice"|"shuffle"|"seed"){ return eval_random_builtin(name, args); }
@@ -692,8 +702,7 @@ pub fn eval_builtin_or_func(
                     return call_func_with_vals(env, &m, args, Some(Rc::clone(so)));
                 }
             }
-            pj_eprintln!("Runtime Error: Undefined function '{}'", name);
-            super::sdk::legacy_exit(1);
+            super::sdk::fail(format!("Runtime Error: Undefined function '{}'", name));
         }
     }
 }
@@ -707,7 +716,7 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         // ── HTTP (blocking, stdlib only — no extra dep) ─────────────────────
         // net.get(url) -> Str (response body) or Null on error
         "get" => {
-            if args.is_empty() { pj_eprintln!("net.get() takes 1 arg"); super::sdk::legacy_exit(1); }
+            if args.is_empty() { super::sdk::fail(format!("net.get() takes 1 arg")); }
             let url = args[0].to_string_repr();
             match get_req(&url) {
                 Ok(body) => Value::Str(body),
@@ -716,7 +725,7 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         }
         // net.getStatus(url) -> Int (HTTP status code) or -1 on error
         "getStatus" => {
-            if args.is_empty() { pj_eprintln!("net.getStatus() takes 1 arg"); super::sdk::legacy_exit(1); }
+            if args.is_empty() { super::sdk::fail(format!("net.getStatus() takes 1 arg")); }
             let url = args[0].to_string_repr();
             match get_status(&url) {
                 Ok(code) => Value::Int(code),
@@ -725,7 +734,7 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         }
         // net.post(url, body, content_type?) -> Str
         "post" => {
-            if args.len() < 2 { pj_eprintln!("net.post() takes 2-4 args"); super::sdk::legacy_exit(1); }
+            if args.len() < 2 { super::sdk::fail(format!("net.post() takes 2-4 args")); }
             let url  = args[0].to_string_repr();
             let body = args[1].to_string_repr();
             let ct   = if args.len() >= 3 { args[2].to_string_repr() }
@@ -738,7 +747,7 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         // ── Raw TCP ─────────────────────────────────────────────────────────
         // net.tcpSend(host, port, data) -> Str (response, up to 64 KB)
         "tcpSend" => {
-            if args.len() < 3 { pj_eprintln!("net.tcpSend() takes 3 args"); super::sdk::legacy_exit(1); }
+            if args.len() < 3 { super::sdk::fail(format!("net.tcpSend() takes 3 args")); }
             let host = args[0].to_string_repr();
             let port = args[1].as_int() as u16;
             let data = args[2].to_string_repr();
@@ -756,7 +765,7 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         }
         // net.urlEncode(s) -> Str
         "urlEncode" => {
-            if args.is_empty() { pj_eprintln!("net.urlEncode() takes 1 arg"); super::sdk::legacy_exit(1); }
+            if args.is_empty() { super::sdk::fail(format!("net.urlEncode() takes 1 arg")); }
             let s = args[0].to_string_repr();
             let encoded: String = s.bytes().flat_map(|b| {
                 if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~' {
@@ -769,14 +778,14 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         }
         // net.urlDecode(s) -> Str
         "urlDecode" => {
-            if args.is_empty() { pj_eprintln!("net.urlDecode() takes 1 arg"); super::sdk::legacy_exit(1); }
+            if args.is_empty() { super::sdk::fail(format!("net.urlDecode() takes 1 arg")); }
             let s = args[0].to_string_repr();
             let mut out = Vec::new();
             let bytes = s.as_bytes();
             let mut i = 0;
             while i < bytes.len() {
                 if bytes[i] == b'%' && i + 2 < bytes.len() {
-                    if let Ok(h) = u8::from_str_radix(unsafe { std::str::from_utf8_unchecked(&bytes[i+1..i+3]) }, 16) {
+                    if let Some(h) = std::str::from_utf8(&bytes[i+1..i+3]).ok().and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
                         out.push(h); i += 3; continue;
                     }
                 } else if bytes[i] == b'+' {
@@ -788,14 +797,14 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         }
         // net.parseUrl(url) -> List of [scheme, host, port, path, query]
         "parseUrl" => {
-            if args.is_empty() { pj_eprintln!("net.parseUrl() takes 1 arg"); super::sdk::legacy_exit(1); }
+            if args.is_empty() { super::sdk::fail(format!("net.parseUrl() takes 1 arg")); }
             let url = args[0].to_string_repr();
             let parts = parse_url_parts(&url);
             Value::List(std::rc::Rc::new(std::cell::RefCell::new(
                 parts.into_iter().map(Value::Str).collect()
             )))
         }
-        _ => { pj_eprintln!("net.{}() not found", name); super::sdk::legacy_exit(1); }
+        _ => { super::sdk::fail(format!("net.{}() not found", name)); }
     }
 }
 // ── Helpers (HTTP/1.1 via TcpStream + TLS via system process fallback) ──────
@@ -953,13 +962,13 @@ fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Re
 fn eval_toml_builtin(name:&str,args:Vec<Value>)->Value{
     match name{
         ""=>Value::Null,
-        _=>{pj_eprintln!("toml.{}() not found", name); super::sdk::legacy_exit(1);}
+        _=>{super::sdk::fail(format!("toml.{}() not found", name));}
     }
 }
 fn eval_yaml_builtin(name:&str,args:Vec<Value>)->Value{
     match name{
         ""=>Value::Null,
-        _=>{pj_eprintln!("yaml.{}() not found", name); super::sdk::legacy_exit(1);}
+        _=>{super::sdk::fail(format!("yaml.{}() not found", name));}
     }
 }
 // ============================================================
@@ -993,5 +1002,25 @@ pub fn eval_builtin_module_method(
         "toml"               => Some(eval_toml_builtin(name,args)),
         "yaml"|"yml"         => Some(eval_yaml_builtin(name,args)),
         _ => None,
+    }
+}
+
+// Native regression tests for platform-facing helpers. No network is used.
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    #[test]
+    fn random_signed_range_boundaries() {
+        for (lo, hi) in [(i64::MIN, i64::MAX), (i64::MIN, i64::MIN), (i64::MAX, i64::MAX), (-10, 10)] {
+            for _ in 0..64 {
+                let v = eval_random_builtin("randint", vec![Value::Int(lo), Value::Int(hi)]).as_int();
+                assert!((lo..=hi).contains(&v));
+            }
+        }
+    }
+    #[test]
+    fn malformed_percent_escape_does_not_assume_utf8() {
+        let v = eval_net_builtin("urlDecode", vec![Value::Str("%€".into())]);
+        assert_eq!(v.to_string_repr(), "%€");
     }
 }

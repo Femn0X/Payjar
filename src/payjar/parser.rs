@@ -40,8 +40,19 @@ fn check_node_type(expected_type: &str, node: &AstNode) -> bool {
 }
 
 impl Parser {
-    pub fn new(tokens: Vec<Token>) -> Self {
+    pub fn new(mut tokens: Vec<Token>) -> Self {
+        if tokens.last().map(|t| &t.typ) != Some(&TokenType::Eof) {
+            tokens.push(Token::new(TokenType::Eof, ""));
+        }
         Parser { tokens, idx: 0, var_types: HashMap::new() }
+    }
+
+    /// Parse a statement fragment without accepting unmatched closing braces.
+    pub(crate) fn parse_statements(&mut self) -> AstNode {
+        let mut program = AstNode::new(NodeType::MainDef);
+        program.body = self.parse_body();
+        self.eat(TokenType::Eof);
+        program
     }
 
     fn cur(&self) -> &Token {
@@ -63,9 +74,8 @@ impl Parser {
         if self.cur().typ == expected {
             self.advance();
         } else {
-            pj_eprintln!("Syntax Error: expected {:?} but got {:?} ('{}') at index {}",
-                expected, self.cur().typ, self.cur().value, self.idx);
-            super::sdk::legacy_exit(1);
+            super::sdk::fail(format!("Syntax Error: expected {:?} but got {:?} ('{}') at index {}",
+                expected, self.cur().typ, self.cur().value, self.idx));
         }
     }
     pub fn parse_program(&mut self) -> AstNode {
@@ -99,8 +109,7 @@ impl Parser {
                     && self.peek(2).typ == TokenType::Main =>
                 {
                     if found_main {
-                        pj_eprintln!("Syntax Error: only one 'public class main(@self){{...}}' is allowed per file");
-                        super::sdk::legacy_exit(1);
+                        super::sdk::fail(format!("Syntax Error: only one 'public class main(@self){{...}}' is allowed per file"));
                     }
                     found_main = true;
                     self.advance(); // public
@@ -118,35 +127,32 @@ impl Parser {
                 TokenType::Public => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        pj_eprintln!("Syntax Error: expected 'class' after 'public'"); super::sdk::legacy_exit(1);
+                        super::sdk::fail(format!("Syntax Error: expected 'class' after 'public'"));
                     }
                     prog.body.push(self.parse_class_definition());
                 }
                 TokenType::Private => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        pj_eprintln!("Syntax Error: expected 'class' after 'private'"); super::sdk::legacy_exit(1);
+                        super::sdk::fail(format!("Syntax Error: expected 'class' after 'private'"));
                     }
                     let mut c = self.parse_class_definition();
                     c.set_is_private(true);
                     prog.body.push(c);
                 }
                 TokenType::Class => {
-                    pj_eprintln!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'");
-                    super::sdk::legacy_exit(1);
+                    super::sdk::fail(format!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'"));
                 }
                 _ => {
-                    pj_eprintln!(
+                    super::sdk::fail(format!(
                         "Syntax Error: expected 'import', a top-level 'func'/'class', or 'public class main(@self){{...}}', got {:?} ('{}')",
                         self.cur().typ, self.cur().value
-                    );
-                    super::sdk::legacy_exit(1);
+                    ));
                 }
             }
         }
         if !found_main {
-            pj_eprintln!("Syntax Error: no 'public class main(@self){{...}}' entry point found in file");
-            super::sdk::legacy_exit(1);
+            super::sdk::fail(format!("Syntax Error: no 'public class main(@self){{...}}' entry point found in file"));
         }
         prog
     }
@@ -187,27 +193,25 @@ impl Parser {
                 TokenType::Public => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        pj_eprintln!("Package Error: expected 'class' after 'public'"); super::sdk::legacy_exit(1);
+                        super::sdk::fail(format!("Package Error: expected 'class' after 'public'"));
                     }
                     pkg.body.push(self.parse_class_definition());
                 }
                 TokenType::Private => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        pj_eprintln!("Package Error: expected 'class' after 'private'"); super::sdk::legacy_exit(1);
+                        super::sdk::fail(format!("Package Error: expected 'class' after 'private'"));
                     }
                     let mut c = self.parse_class_definition();
                     c.set_is_private(true);
                     pkg.body.push(c);
                 }
                 TokenType::Class => {
-                    pj_eprintln!("Package Error: class declarations must start with 'public' or 'private', got bare 'class'");
-                    super::sdk::legacy_exit(1);
+                    super::sdk::fail(format!("Package Error: class declarations must start with 'public' or 'private', got bare 'class'"));
                 }
                 _ => {
-                    pj_eprintln!("Package Error: only func/class definitions allowed in package, got '{}'",
-                        self.cur().value);
-                    super::sdk::legacy_exit(1);
+                    super::sdk::fail(format!("Package Error: only func/class definitions allowed in package, got '{}'",
+                        self.cur().value));
                 }
             }
         }
@@ -306,11 +310,10 @@ impl Parser {
                 TokenType::Public => { self.advance(); false }
                 TokenType::Private => { self.advance(); true }
                 _ => {
-                    pj_eprintln!(
+                    super::sdk::fail(format!(
                         "Syntax Error: class members must start with 'public' or 'private', got '{}'",
                         self.cur().value
-                    );
-                    super::sdk::legacy_exit(1);
+                    ));
                 }
             };
             match self.cur().typ {
@@ -348,14 +351,12 @@ impl Parser {
                     method.set_is_async(true);
                     method.set_is_private(is_private);
                     if method.name.as_deref() == Some("init") {
-                        pj_eprintln!("Syntax Error: constructor 'init' cannot be async");
-                        super::sdk::legacy_exit(1);
+                        super::sdk::fail(format!("Syntax Error: constructor 'init' cannot be async"));
                     }
                     n.methods.push(method);
                 }
                 _ => {
-                    pj_eprintln!("Syntax Error: unexpected token in class body: '{}'", self.cur().value);
-                    super::sdk::legacy_exit(1);
+                    super::sdk::fail(format!("Syntax Error: unexpected token in class body: '{}'", self.cur().value));
                 }
             }
         }
@@ -370,7 +371,7 @@ impl Parser {
         match cur_typ {
             TokenType::Number => {
                 let mut n = AstNode::new(NodeType::Int);
-                n.int_val = cur_val.parse().unwrap_or(0);
+                n.int_val = cur_val.parse().unwrap_or_else(|_| super::sdk::fail(format!("Integer literal out of range: {cur_val}")));
                 self.advance();
                 n
             }
@@ -673,8 +674,7 @@ impl Parser {
                     match self.cur().typ {
                         TokenType::Identifier | TokenType::StringLiteral => { self.advance(); }
                         _ => {
-                            pj_eprintln!("Syntax Error: dict key must be identifier or string, got '{:?}'", self.cur().typ);
-                            super::sdk::legacy_exit(1);
+                            super::sdk::fail(format!("Syntax Error: dict key must be identifier or string, got '{:?}'", self.cur().typ));
                         }
                     }
                     self.eat(TokenType::Colon);
@@ -689,9 +689,8 @@ impl Parser {
                 n
             }
             _ => {
-                pj_eprintln!("Syntax Error: unexpected token in expression: {:?} ('{}')",
-                    cur_typ, cur_val);
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("Syntax Error: unexpected token in expression: {:?} ('{}')",
+                    cur_typ, cur_val));
             }
         }
     }
@@ -790,7 +789,7 @@ impl Parser {
                 re += "Null";
                 self.eat(TokenType::Null);
                 if self.cur().typ == TokenType::Multiply {
-                    pj_eprintln!("TypeError: Null cannot be a pointer type"); super::sdk::legacy_exit(1);
+                    super::sdk::fail(format!("TypeError: Null cannot be a pointer type"));
                 }
             }
             
@@ -814,8 +813,7 @@ impl Parser {
                 while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
             }
             _ => {
-                pj_eprintln!("TypeError: {:?} is not a valid type", self.cur().value);
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("TypeError: {:?} is not a valid type", self.cur().value));
             }
         }
         re
@@ -832,8 +830,7 @@ impl Parser {
         let val = self.parse_expression();
 
         if !check_node_type(&var_type, &val) {
-            pj_eprintln!("TypeError: Variable '{}' declared as '{}' but assigned incompatible expression", name, var_type);
-            super::sdk::legacy_exit(1);
+            super::sdk::fail(format!("TypeError: Variable '{}' declared as '{}' but assigned incompatible expression", name, var_type));
         }
 
         let declared_depth = var_type.chars().filter(|&c| c == '*').count();
@@ -841,8 +838,7 @@ impl Parser {
         if var_type == "Array" && !is_dict_node && matches!(val.typ, NodeType::Array | NodeType::Generic) {
             // plain Array — ok
         } else if var_type == "Array" && !is_dict_node && !matches!(val.typ, NodeType::Array | NodeType::Generic) {
-            pj_eprintln!("TypeError: '{}' declared as 'Array' but assigned a non-collection", name);
-            super::sdk::legacy_exit(1);
+            super::sdk::fail(format!("TypeError: '{}' declared as 'Array' but assigned a non-collection", name));
         } else if !is_dict_node {
             fn list_depth(node: &AstNode) -> usize {
                 if !matches!(node.typ, NodeType::Array | NodeType::Generic) { return 0; }
@@ -850,21 +846,18 @@ impl Parser {
             }
             let actual_depth = list_depth(&val);
             if declared_depth > 0 && actual_depth == 0 {
-                pj_eprintln!("TypeError: '{}' declared as pointer type '{}' but assigned a non-list value", name, var_type);
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("TypeError: '{}' declared as pointer type '{}' but assigned a non-list value", name, var_type));
             }
             if declared_depth == 0 && actual_depth > 0 {
                 let stars: String = "*".repeat(actual_depth);
-                pj_eprintln!("TypeError: '{}' declared as '{}' but assigned a depth-{} list — did you mean '{}{}'?",
-                    name, var_type, actual_depth, var_type, stars);
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("TypeError: '{}' declared as '{}' but assigned a depth-{} list — did you mean '{}{}'?",
+                    name, var_type, actual_depth, var_type, stars));
             }
             if declared_depth > 0 && actual_depth > 0 && declared_depth != actual_depth {
                 let stars: String = "*".repeat(actual_depth);
-                pj_eprintln!("TypeError: '{}' declared as '{}' (depth {}) but list has depth {} — did you mean '{}{}'?",
+                super::sdk::fail(format!("TypeError: '{}' declared as '{}' (depth {}) but list has depth {} — did you mean '{}{}'?",
                     name, var_type, declared_depth, actual_depth,
-                    var_type.trim_end_matches('*'), stars);
-                super::sdk::legacy_exit(1);
+                    var_type.trim_end_matches('*'), stars));
             }
         }
         self.eat(TokenType::Semicolon);
@@ -885,8 +878,7 @@ impl Parser {
 
         if let Some(expected_type) = self.var_types.get(&name).cloned() {
             if !check_node_type(&expected_type, &val) {
-                pj_eprintln!("TypeError: Cannot assign expression to variable '{}' of type '{}'", name, expected_type);
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("TypeError: Cannot assign expression to variable '{}' of type '{}'", name, expected_type));
             }
         }
 
@@ -1004,14 +996,14 @@ impl Parser {
                 return n;
             }
         }
-        pj_eprintln!("Syntax Error: invalid for-loop post-step"); super::sdk::legacy_exit(1);
+        super::sdk::fail(format!("Syntax Error: invalid for-loop post-step"));
     }
 
     fn parse_for(&mut self) -> AstNode {
         self.eat(TokenType::For);
         self.eat(TokenType::LParen);
         if !matches!(self.cur().typ, TokenType::Let | TokenType::Const) {
-            pj_eprintln!("Syntax Error: for loop expects variable declaration"); super::sdk::legacy_exit(1);
+            super::sdk::fail(format!("Syntax Error: for loop expects variable declaration"));
         }
         self.advance();
         let var_name = self.cur().value.clone();
@@ -1111,7 +1103,7 @@ impl Parser {
             TokenType::Public => {
                 self.advance();
                 if self.cur().typ == TokenType::Class { return self.parse_class_definition(); }
-                pj_eprintln!("Syntax Error: expected 'class' after 'public'"); super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("Syntax Error: expected 'class' after 'public'"));
             }
             TokenType::Private => {
                 self.advance();
@@ -1120,11 +1112,10 @@ impl Parser {
                     c.set_is_private(true);
                     return c;
                 }
-                pj_eprintln!("Syntax Error: expected 'class' after 'private'"); super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("Syntax Error: expected 'class' after 'private'"));
             }
             TokenType::Class => {
-                pj_eprintln!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'");
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'"));
             }
             TokenType::If => self.parse_if(),
             TokenType::While => self.parse_while(),
@@ -1229,9 +1220,8 @@ impl Parser {
                         return e;
                     }
                 }
-                pj_eprintln!("Syntax Error: unexpected token '{:?}' ('{}') in statement",
-                    self.cur().typ, self.cur().value);
-                super::sdk::legacy_exit(1);
+                super::sdk::fail(format!("Syntax Error: unexpected token '{:?}' ('{}') in statement",
+                    self.cur().typ, self.cur().value));
             }
         }
     }
