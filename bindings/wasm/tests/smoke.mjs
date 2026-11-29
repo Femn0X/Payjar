@@ -59,6 +59,11 @@ export function smoke(PayjarEngine, exampleSource) {
     fails(() => engine.runWithHost('hostCall("Demo","double",[9007199254740993]);', true, allowed, () => {
       throw new Error('unsafe integer should not reach callback');
     }), 'runtime');
+    engine.setStepLimit(100);
+    const limited = fails(() => engine.runStatements('println(7); while (1) {}'), 'runtime', '7\n');
+    if (!limited.message.includes('step budget')) throw new Error('missing step budget diagnostic');
+    output(engine.runStatements('println(42);'), '42\n');
+    engine.setStepLimit(undefined);
     engine.reset();
     const resetResult = engine.runStatements('println(x);');
     try {

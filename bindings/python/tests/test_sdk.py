@@ -95,6 +95,19 @@ class SdkTests(unittest.TestCase):
             code = 'println(hostCall("Demo", "identity", [9007199254740993]));'
             self.assertEqual(engine.run_with_host(code, {"Demo": {"identity": lambda n: n}}, statements=True).stdout, "9007199254740993\n")
 
+    def test_step_budget(self):
+        with Payjar() as engine:
+            engine.set_step_limit(100)
+            with self.assertRaises(PayjarError) as caught:
+                engine.run_statements("println(7); while (1) {}")
+            self.assertEqual(caught.exception.kind, ErrorKind.RUNTIME)
+            self.assertIn("step budget", str(caught.exception))
+            self.assertEqual(caught.exception.output.stdout, "7\n")
+            self.assertEqual(engine.run_statements("println(42);").stdout, "42\n")
+            engine.set_step_limit(None)
+            with self.assertRaises(ValueError):
+                engine.set_step_limit(-1)
+
     def test_thread_affinity(self):
         with Payjar() as engine:
             errors = []

@@ -109,6 +109,16 @@ pub unsafe extern "C" fn pj_engine_configure(engine: *mut Engine, debug: u8, inp
 }
 
 /// # Safety
+/// Engine must be live, exclusively owned and on its creating thread.
+/// A nonzero enabled value uses the supplied budget; zero disables accounting.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_engine_set_step_limit(engine: *mut Engine, enabled: u8, steps: u64) -> i32 {
+    let Some(engine) = (unsafe { engine.as_mut() }) else { return INVALID_ARGUMENT; };
+    catch_unwind(AssertUnwindSafe(|| engine.0.set_step_limit((enabled != 0).then_some(steps))))
+        .map(|_| OK).unwrap_or(INTERNAL)
+}
+
+/// # Safety
 /// The engine must be live and exclusive; source must be readable for len bytes.
 /// The returned result is independently owned and must be freed exactly once.
 #[unsafe(no_mangle)]

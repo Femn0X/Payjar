@@ -30,6 +30,8 @@ pj_bytes pj_version(void);
 pj_engine *pj_engine_new(void);
 void pj_engine_free(pj_engine *engine);
 int32_t pj_engine_reset(pj_engine *engine);
+/* Set a per-run cooperative step budget; enabled=0 disables it. */
+int32_t pj_engine_set_step_limit(pj_engine *engine, uint8_t enabled, uint64_t steps);
 int32_t pj_engine_configure(pj_engine *engine, uint8_t debug,
                             const uint8_t *input, size_t len);
 pj_result *pj_run(pj_engine *engine, const uint8_t *source, size_t len,

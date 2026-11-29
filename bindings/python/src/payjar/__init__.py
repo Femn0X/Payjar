@@ -90,6 +90,9 @@ def _load_library(path: str | _os.PathLike[str] | None):
     if hasattr(lib, 'pj_run_with_host'):
         lib.pj_run_with_host.argtypes = [ptr, ptr, size, u8, ptr, size, _HostCallback, ptr]
         lib.pj_run_with_host.restype = ptr
+    if hasattr(lib, 'pj_engine_set_step_limit'):
+        lib.pj_engine_set_step_limit.argtypes = [ptr, u8, _ct.c_uint64]
+        lib.pj_engine_set_step_limit.restype = i32
     return lib
 
 
@@ -136,6 +139,18 @@ class Payjar:
         status = self._lib.pj_engine_configure(self._handle, debug, buf, size)
         if status != ErrorKind.OK:
             raise PayjarError(ErrorKind(status), "configuration failed", ExecutionResult("", ""))
+
+    def set_step_limit(self, steps: int | None) -> None:
+        """Set a fresh cooperative budget for each subsequent run; None disables it."""
+        self._check()
+        if steps is not None and (type(steps) is not int or not 0 <= steps <= (1 << 64) - 1):
+            raise ValueError("steps must be None or an unsigned 64-bit integer")
+        fn = getattr(self._lib, "pj_engine_set_step_limit", None)
+        if fn is None:
+            raise PayjarError(ErrorKind.UNSUPPORTED, "native library lacks step budgets", ExecutionResult("", ""))
+        status = fn(self._handle, steps is not None, steps or 0)
+        if status != ErrorKind.OK:
+            raise PayjarError(ErrorKind(status), "setting step limit failed", ExecutionResult("", ""))
 
     def reset(self) -> None:
         self._check()

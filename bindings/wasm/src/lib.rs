@@ -158,6 +158,11 @@ impl PayjarEngine {
         self.engine.0.set_config(config(debug, input));
     }
 
+    #[wasm_bindgen(js_name = setStepLimit)]
+    pub fn set_step_limit(&mut self, steps: Option<u32>) {
+        self.engine.0.set_step_limit(steps.map(u64::from));
+    }
+
     pub fn reset(&mut self) { self.engine.0.reset(); }
 
     pub fn version() -> String { Payjar::version().to_owned() }

@@ -34,6 +34,9 @@ run("--statements", "--eval", "println(42); sqrt(-1);", expected=1,
 run("--statements", "--eval", "exit(7);", expected=7, stdout="")
 run("--statements", "--eval", 'readFile("secret");', expected=1, diagnostic="unavailable")
 run("--eval", expected=2, diagnostic="requires source")
+run("--steps", "100", "--statements", "--eval", "println(7); while (1) {}", expected=1,
+    stdout="7\n", diagnostic="step budget")
+run("--steps", "-1", "--eval", "unused", expected=2, diagnostic="unsigned integer")
 with tempfile.TemporaryDirectory() as temp:
     path = pathlib.Path(temp) / "hello.pj"
     path.write_text((root / "examples/hello.pj").read_text())

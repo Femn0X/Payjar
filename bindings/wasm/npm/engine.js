@@ -72,6 +72,12 @@ export function wrapEngine(NativeEngine, options = {}) {
       });
     },
     configure(options = {}) { open().configure(options.debug ?? false, options.input); },
+    setStepLimit(steps) {
+      if (steps !== undefined && (!Number.isInteger(steps) || steps < 0 || steps > 0xffffffff)) {
+        throw new RangeError('steps must be undefined or an unsigned 32-bit integer');
+      }
+      open().setStepLimit(steps);
+    },
     reset() { open().reset(); },
     dispose() {
       if (executing) throw new Error('Cannot dispose active Payjar engine');

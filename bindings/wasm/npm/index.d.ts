@@ -29,6 +29,8 @@ export interface PayjarEngine {
   runWorkspace(entry: string, files: Readonly<Record<string, string>>): ExecutionResult;
   runWithHost(source: string, packages: HostPackages, options?: { statements?: boolean }): ExecutionResult;
   configure(options?: EngineOptions): void;
+  /** Cooperative per-run budget; undefined disables it. */
+  setStepLimit(steps?: number): void;
   reset(): void;
   dispose(): void;
 }

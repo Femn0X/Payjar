@@ -82,6 +82,12 @@ int main(void) {
     pj_result_free(host_result);
     pj_result_free(run(a, host_code, PJ_UNSUPPORTED, ""));
     assert(calls == 1);
+    assert(pj_engine_set_step_limit(a, 1, 100) == PJ_OK);
+    pj_result *limited = run(a, "println(7); while (1) {}", PJ_RUNTIME, "7\n");
+    assert(pj_result_message(limited).len > 0);
+    pj_result_free(limited);
+    pj_result_free(run(a, "println(42);", PJ_OK, "42\n"));
+    assert(pj_engine_set_step_limit(a, 0, 0) == PJ_OK);
     pj_engine_free(a);
     pj_engine_free(b);
     pj_engine_free(NULL);

@@ -7,7 +7,7 @@ use std::io::{self, Read, Write};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: payjar-wasi [--debug] [--input TEXT] [--statements] (--eval SOURCE | FILE | --workspace BUNDLE)\n       payjar-wasi --version";
+const USAGE: &str = "Usage: payjar-wasi [--debug] [--input TEXT] [--steps COUNT] [--statements] (--eval SOURCE | FILE | --workspace BUNDLE)\n       payjar-wasi --version";
 
 struct Options {
     config: PayjarConfig,
@@ -32,6 +32,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
         match arg.as_str() {
             "--debug" => config = config.debug(true),
             "--input" => config = config.input(args.next().ok_or("--input requires text")?),
+            "--steps" => {
+                let value = args.next().ok_or("--steps requires a count")?;
+                let count = value.parse::<u64>().map_err(|_| "--steps requires an unsigned integer")?;
+                config = config.step_limit(Some(count));
+            }
             "--statements" => statements = true,
             "--workspace" => {
                 if source.is_some() { return Err("select only one source".into()); }

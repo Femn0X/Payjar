@@ -242,7 +242,7 @@ fn cooperative_limits_stop_loops_and_reset_each_run() {
     assert_eq!(err.kind, PayjarErrorKind::Runtime);
     assert!(err.message.contains("step budget"));
     assert_eq!(err.output.stdout, "7\n");
-    let err = engine.run_statements("range(1000000000);").unwrap_err();
+    let err = engine.run_statements("println(range(1000000000));").unwrap_err();
     assert!(err.message.contains("step budget"));
     assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
 }

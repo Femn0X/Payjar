@@ -247,6 +247,8 @@ impl Payjar {
     pub fn config(&self) -> &PayjarConfig { &self.config }
     /// Replaces the configuration for future runs without resetting language state.
     pub fn set_config(&mut self, config: PayjarConfig) { self.config = config; }
+    /// Set the cooperative step budget independently of input/debug configuration.
+    pub fn set_step_limit(&mut self, limit: Option<u64>) { self.config.step_limit = limit; }
     /// Replace the explicitly allowed host callbacks. Reset does not revoke them.
     pub fn set_host_packages(&mut self, packages: HostPackages) { self.packages = packages; }
     /// Temporarily replace host callbacks for one execution, restoring them on every exit.
