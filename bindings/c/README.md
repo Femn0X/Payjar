@@ -22,3 +22,5 @@ arbitrary foreign pointers or recover from allocation failure, stack exhaustion
 or hard traps. It is not a sandbox and should execute only trusted code.
 
 The additive ABI v1 `pj_run_workspace` accepts an entry path and a UTF-8 JSON object containing virtual source files (the `files` field of a pjpm workspace bundle). It uses the same result ownership rules. Older ABI v1 libraries may lack this new symbol; existing functions retain their signatures.
+
+`pj_run_with_host` is an additive ABI-v1 function for explicitly allowlisted synchronous callbacks. See the header for response ownership and non-reentrancy requirements. Callback code executes with host privileges; do not expose untrusted functions or mistake the interface for a sandbox.

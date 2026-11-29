@@ -74,6 +74,27 @@ class SdkTests(unittest.TestCase):
             self.assertEqual(caught.exception.kind, ErrorKind.UNSUPPORTED)
             self.assertEqual(engine.run_statements("println(42);").stdout, "42\n")
 
+    def test_python_host_capabilities(self):
+        with Payjar() as engine:
+            source = 'println(hostCall("Demo", "double", [21]));'
+            with self.assertRaises(PayjarError) as denied:
+                engine.run_statements(source)
+            self.assertEqual(denied.exception.kind, ErrorKind.UNSUPPORTED)
+            self.assertEqual(engine.run_with_host(source, {"Demo": {"double": lambda n: n*2}}, statements=True).stdout, "42\n")
+            with self.assertRaises(PayjarError) as denied:
+                engine.run_statements(source)
+            self.assertEqual(denied.exception.kind, ErrorKind.UNSUPPORTED)
+            with self.assertRaises(PayjarError) as error:
+                engine.run_with_host(source, {"Demo": {"double": lambda n: 1/0}}, statements=True)
+            self.assertEqual(error.exception.kind, ErrorKind.RUNTIME)
+            self.assertIn("ZeroDivisionError", str(error.exception))
+            with self.assertRaises(PayjarError) as error:
+                engine.run_with_host(source, {"Demo": {"double": lambda n: engine.close()}}, statements=True)
+            self.assertEqual(error.exception.kind, ErrorKind.RUNTIME)
+            self.assertEqual(engine.run_statements("println(7);").stdout, "7\n")
+            code = 'println(hostCall("Demo", "identity", [9007199254740993]));'
+            self.assertEqual(engine.run_with_host(code, {"Demo": {"identity": lambda n: n}}, statements=True).stdout, "9007199254740993\n")
+
     def test_thread_affinity(self):
         with Payjar() as engine:
             errors = []

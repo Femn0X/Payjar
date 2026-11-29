@@ -35,3 +35,7 @@ tasks; the source package intentionally requires an explicitly supplied native
 library and is not published.
 
 Run offline pjpm bundles by loading their JSON on the Python host and calling `engine.run_workspace(bundle['entry'], bundle['files'])`. Use a matching newly built native library. Older ABI v1 libraries continue to support the original single-source methods.
+
+## Explicit Python package callbacks
+
+Use `engine.run_with_host('println(hostCall("Demo", "double", [21]));', {"Demo": {"double": lambda n: n * 2}}, statements=True)`. Only supplied callables are allowed, for that run only. JSON-compatible arguments and results are copied; Python exceptions become runtime errors. Callbacks run synchronously in the host and must be trusted. No registry package is imported or loaded automatically, and callbacks cannot re-enter or close the active engine.

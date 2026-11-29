@@ -37,6 +37,17 @@ pj_result *pj_run(pj_engine *engine, const uint8_t *source, size_t len,
 /* Additive ABI v1 extension: UTF-8 JSON object mapping paths to source strings. */
 pj_result *pj_run_workspace(pj_engine *engine, const uint8_t *entry, size_t entry_len,
                             const uint8_t *files_json, size_t files_len);
+/* Synchronous, per-run host capabilities. The callback receives JSON containing
+ * package, function, args; return 0 and a UTF-8 JSON result, or nonzero and
+ * UTF-8 error text. Response memory stays readable until next callback or
+ * return from pj_run_with_host. Never reenter or free the active engine.
+ * allowed_json is a JSON object mapping packages to arrays of function names.
+ */
+typedef int32_t (*pj_host_callback)(void *context, const uint8_t *request,
+                                    size_t request_len, pj_bytes *response);
+pj_result *pj_run_with_host(pj_engine *engine, const uint8_t *source, size_t source_len,
+                            uint8_t statements, const uint8_t *allowed_json, size_t allowed_len,
+                            pj_host_callback callback, void *context);
 int32_t pj_result_kind(const pj_result *result);
 int32_t pj_result_exit_code(const pj_result *result);
 pj_bytes pj_result_stdout(const pj_result *result);

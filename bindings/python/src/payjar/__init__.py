@@ -47,6 +47,9 @@ class _Bytes(_ct.Structure):
         return _ct.string_at(self.data, self.len).decode("utf-8") if self.len else ""
 
 
+_HostCallback = _ct.CFUNCTYPE(_ct.c_int32, _ct.c_void_p, _ct.c_void_p, _ct.c_size_t, _ct.POINTER(_Bytes))
+
+
 def _load_library(path: str | _os.PathLike[str] | None):
     path = path if path is not None else _os.environ.get("PAYJAR_LIBRARY")
     if path is None:
@@ -84,6 +87,9 @@ def _load_library(path: str | _os.PathLike[str] | None):
     if hasattr(lib, 'pj_run_workspace'):
         lib.pj_run_workspace.argtypes = [ptr, ptr, size, ptr, size]
         lib.pj_run_workspace.restype = ptr
+    if hasattr(lib, 'pj_run_with_host'):
+        lib.pj_run_with_host.argtypes = [ptr, ptr, size, u8, ptr, size, _HostCallback, ptr]
+        lib.pj_run_with_host.restype = ptr
     return lib
 
 
@@ -100,6 +106,7 @@ class Payjar:
                  debug: bool = False, input: str | None = None):
         self._lib = _load_library(library)
         self._thread = _threading.current_thread()
+        self._running_host = False
         self._handle = self._lib.pj_engine_new()
         if not self._handle:
             raise RuntimeError("could not create Payjar engine")
@@ -114,6 +121,8 @@ class Payjar:
             raise RuntimeError("Payjar engines must be used on their creating thread")
         if not self._handle:
             raise RuntimeError("Payjar engine is closed")
+        if self._running_host:
+            raise RuntimeError("cannot re-enter an engine during a host callback")
 
     @property
     def version(self) -> str:
@@ -172,6 +181,55 @@ class Payjar:
         files_buf, files_size = _buffer(_json.dumps(dict(files), ensure_ascii=False))
         return self._result(fn(self._handle, entry_buf, entry_size, files_buf, files_size))
 
+    def run_with_host(self, source: str, packages: Mapping[str, Mapping[str, object]],
+                      *, statements: bool = False) -> ExecutionResult:
+        """Expose only the supplied Python callables for this execution.
+
+        Callbacks receive decoded JSON positional arguments and return JSON-compatible
+        values. The host chooses trusted callables; no automatic imports occur.
+        """
+        self._check()
+        fn = getattr(self._lib, "pj_run_with_host", None)
+        if fn is None:
+            raise PayjarError(ErrorKind.UNSUPPORTED, "native library lacks host bridge support", ExecutionResult("", ""))
+        table = {name: dict(functions) for name, functions in packages.items()}
+        for name, functions in table.items():
+            if not isinstance(name, str) or any(not isinstance(key, str) or not callable(value) for key, value in functions.items()):
+                raise ValueError("host packages must map names to named callables")
+        allow = {name: list(functions) for name, functions in table.items()}
+        source_buf, source_len = _buffer(source)
+        allow_buf, allow_len = _buffer(_json.dumps(allow))
+        response_buffer = None
+
+        @_HostCallback
+        def callback(_context, data, length, response):
+            nonlocal response_buffer
+            try:
+                request = _json.loads(_ct.string_at(data, length))
+                value = table[request["package"]][request["function"]](*request["args"])
+                encoded = _json.dumps(value, ensure_ascii=False, allow_nan=False)
+                status = 0
+            except BaseException as error:
+                # Exceptions must never unwind through ctypes into Rust.
+                encoded = f"{type(error).__name__}: {error}"
+                status = 1
+            try:
+                raw = encoded.encode("utf-8", errors="replace")
+                if len(raw) > 8 * 1024 * 1024:
+                    raw, status = b"host response exceeds size limit", 1
+                response_buffer = _ct.create_string_buffer(raw)
+                response[0] = _Bytes(_ct.cast(response_buffer, _ct.c_void_p), len(raw))
+                return status
+            except BaseException:
+                return 1
+
+        self._running_host = True
+        try:
+            return self._result(fn(self._handle, source_buf, source_len, statements,
+                                   allow_buf, allow_len, callback, None))
+        finally:
+            self._running_host = False
+
     def run_file(self, path: str | _os.PathLike[str]) -> ExecutionResult:
         self._check()
         # The Python host selects the file. Guest file operations remain denied.
@@ -184,6 +242,8 @@ class Payjar:
     def close(self) -> None:
         if _threading.current_thread() is not self._thread:
             raise RuntimeError("close the engine on its creating thread")
+        if self._running_host:
+            raise RuntimeError("cannot close an engine during a host callback")
         if self._handle:
             self._lib.pj_engine_free(self._handle)
             self._handle = None

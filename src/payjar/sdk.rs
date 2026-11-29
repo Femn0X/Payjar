@@ -185,6 +185,13 @@ impl Payjar {
     pub fn set_config(&mut self, config: PayjarConfig) { self.config = config; }
     /// Replace the explicitly allowed host callbacks. Reset does not revoke them.
     pub fn set_host_packages(&mut self, packages: HostPackages) { self.packages = packages; }
+    /// Temporarily replace host callbacks for one execution, restoring them on every exit.
+    pub fn run_with_host_packages(&mut self, source: &str, statements: bool, packages: HostPackages) -> Result<ExecutionResult, PayjarError> {
+        let previous = std::mem::replace(&mut self.packages, packages);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute(source, statements, None)));
+        self.packages = previous;
+        match result { Ok(value) => value, Err(payload) => std::panic::resume_unwind(payload) }
+    }
     /// Clears all interpreter variables, functions, classes and enums.
     pub fn reset(&mut self) { self.env = Env::new(); }
     /// Returns the Cargo package version.

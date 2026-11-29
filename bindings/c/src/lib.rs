@@ -4,7 +4,7 @@
 #[cfg(not(panic = "unwind"))]
 compile_error!("The Payjar C ABI requires panic=unwind");
 
-use payjar::{ExecutionResult, Payjar, PayjarConfig, PayjarError, PayjarErrorKind};
+use payjar::{ExecutionResult, HostPackages, Payjar, PayjarConfig, PayjarError, PayjarErrorKind};
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
@@ -173,6 +173,67 @@ pub unsafe extern "C" fn pj_run_workspace(engine: *mut Engine, entry: *const u8,
             return ResultHandle::error(INVALID_ARGUMENT, "workspace source limits exceeded");
         }
         execution_result(engine.0.run_workspace(entry, &files))
+    })
+}
+
+/// Callback response memory remains owned by the caller and readable until
+/// the next callback or until pj_run_with_host returns, whichever comes first.
+pub type HostCallback = unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize, *mut Bytes) -> i32;
+
+/// # Safety
+/// All buffers must be readable for their lengths. Engine is live, exclusive
+/// and thread-affine. Callback/context remain valid during this synchronous
+/// call. Callback must not re-enter, reset or free this engine, or unwind
+/// across the C ABI. Response memory must remain readable as documented.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_run_with_host(
+    engine: *mut Engine, source: *const u8, source_len: usize, statements: u8,
+    allowed_json: *const u8, allowed_len: usize,
+    callback: Option<HostCallback>, context: *mut std::ffi::c_void,
+) -> *mut ResultHandle {
+    guarded_result(|| {
+        let Some(engine) = (unsafe { engine.as_mut() }) else {
+            return ResultHandle::error(INVALID_ARGUMENT, "null engine");
+        };
+        let Some(callback) = callback else {
+            return ResultHandle::error(INVALID_ARGUMENT, "null host callback");
+        };
+        if allowed_len > 1024 * 1024 {
+            return ResultHandle::error(INVALID_ARGUMENT, "host allowlist exceeds size limit");
+        }
+        let source = match unsafe { text(source, source_len) } {
+            Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
+        };
+        let allowed = match unsafe { text(allowed_json, allowed_len) } {
+            Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
+        };
+        let allowed = match serde_json::from_str::<BTreeMap<String, Vec<String>>>(allowed) {
+            Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error.to_string()),
+        };
+        if allowed.values().map(Vec::len).sum::<usize>() > 256 {
+            return ResultHandle::error(INVALID_ARGUMENT, "too many host functions");
+        }
+        let mut packages = HostPackages::default();
+        for (package, functions) in allowed {
+            for function in functions {
+                let package_name = package.clone();
+                let function_name = function.clone();
+                let result = packages.register(&package, &function, move |args| {
+                    let request = serde_json::to_vec(&serde_json::json!({
+                        "package": package_name, "function": function_name, "args": args,
+                    })).map_err(|e| e.to_string())?;
+                    if request.len() > 8 * 1024 * 1024 { return Err("host request exceeds size limit".into()); }
+                    let mut response = Bytes::empty();
+                    let status = unsafe { callback(context, request.as_ptr(), request.len(), &mut response) };
+                    if response.len > 8 * 1024 * 1024 { return Err("host response exceeds size limit".into()); }
+                    let response = unsafe { text(response.data, response.len) }?;
+                    if status != 0 { return Err(if response.is_empty() { "host callback failed".into() } else { response.to_owned() }); }
+                    serde_json::from_str(response).map_err(|e| format!("invalid host response JSON: {e}"))
+                });
+                if let Err(message) = result { return ResultHandle::error(INVALID_ARGUMENT, message); }
+            }
+        }
+        execution_result(engine.0.run_with_host_packages(source, statements != 0, packages))
     })
 }
 
