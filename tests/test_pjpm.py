@@ -509,7 +509,7 @@ class DependencyLifecycleTests(unittest.TestCase):
             if meta["name"] == "alpha":
                 self.assertEqual(expected_sha256, "c"*64)
                 return self.record
-            return {"name":"beta","version":"1.0.0","commit":"b"*40",
+            return {"name":"beta","version":"1.0.0","commit":"b"*40,
                     "path":"beta","sha256":"d"*64,"registry":pjpm.REGISTRY}
         cache = Path(".pjpm/packages/alpha/1.0.0")
         cache.mkdir(parents=True)
