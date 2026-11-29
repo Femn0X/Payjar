@@ -1,4 +1,12 @@
-# This project has no pjpackage.toml; the runtime uses this config directly.
+[package]
+name = "config-example"
+version = "1.0.0"
+
+[[bin]]
+name = "example"
+path = "main.pj"
+
+[build]
 backend = "interpreter"
 
 [dependencies]

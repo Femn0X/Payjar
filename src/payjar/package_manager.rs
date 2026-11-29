@@ -21,17 +21,17 @@ pub fn project_root_for_script(script_path: &Path) -> PathBuf {
 }
 
 fn has_declared_config_dependencies(project_root: &Path) -> Result<bool, String> {
-    // PJPM parses the full manifest, including inline/dotted TOML tables.
-    // Avoid starting Python for standalone files and unrelated runtime config.
-    if project_root.join("pjpackage.toml").is_file() { return Ok(true); }
     let config = project_root.join("config.toml");
-    if !config.exists() { return Ok(false); }
-    let text = fs::read_to_string(&config)
-        .map_err(|err| format!("Cannot read {}: {err}", config.display()))?;
-    Ok(text.lines().any(|line| {
-        let line = line.trim_start();
-        !line.starts_with('#') && line.contains("dependencies")
-    }))
+    if config.is_file() {
+        let data = fs::read_to_string(&config).map_err(|error| format!("Cannot read {}: {error}", config.display()))?;
+        let data: toml::Value = toml::from_str(&data).map_err(|error| format!("Invalid config.toml: {error}"))?;
+        if let Some(dependencies) = data.get("dependencies") {
+            return dependencies.as_table().map(|table| !table.is_empty())
+                .ok_or_else(|| "[dependencies] must be a table".into());
+        }
+        if data.get("package").is_some() { return Ok(false); }
+    }
+    Ok(project_root.join("pjpackage.toml").is_file())
 }
 
 fn sync_with(project_root: &Path, python: &std::ffi::OsStr, override_path: Option<&Path>) -> Result<(), String> {

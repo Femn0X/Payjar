@@ -456,11 +456,11 @@ class ProjectWorkflowTests(unittest.TestCase):
     def test_init_preserves_source_and_legacy_manifest(self):
         Path("main.pj").write_text("existing source")
         self.assertEqual(pjpm.main(["init", "demo", "--scaffold"]), 1)
-        self.assertFalse(Path("pjpackage.toml").exists())
+        self.assertFalse(Path("config.toml").exists())
         self.assertEqual(pjpm.main(["init", "demo"]), 0)
         self.assertEqual(Path("main.pj").read_text(), "existing source")
         self.assertEqual(pjpm.main(["init", "demo"]), 1)
-        Path("pjpackage.toml").unlink()
+        Path("config.toml").unlink()
         Path("package.toml").write_text('language="payjar"')
         self.assertEqual(pjpm.main(["init", "demo"]), 1)
 

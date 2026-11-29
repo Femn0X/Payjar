@@ -3,6 +3,9 @@ on:
   push:
     paths:
       - "pjpm.py"
+      - "Cargo.toml"
+      - "src/main.rs"
+      - "src/project_cli.rs"
       - "src/payjar/package_manager.rs"
       - "src/payjar/mod.rs"
       - "tests/pjpm_autosync.rs"
@@ -17,6 +20,9 @@ on:
   pull_request:
     paths:
       - "pjpm.py"
+      - "Cargo.toml"
+      - "src/main.rs"
+      - "src/project_cli.rs"
       - "src/payjar/package_manager.rs"
       - "src/payjar/mod.rs"
       - "tests/pjpm_autosync.rs"

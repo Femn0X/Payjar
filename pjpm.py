@@ -9,6 +9,7 @@ REGISTRY = os.environ.get("PJPM_REGISTRY", "https://github.com/Femn0X/Payjar-Pac
 API = "https://api.github.com"
 LOCK = "pjpm.lock"
 MANIFEST = "pjpackage.toml"
+CONFIG = "config.toml"
 LEGACY = "package.toml"
 
 class PjpmError(Exception): pass
@@ -41,6 +42,27 @@ def safe_version(version):
 
 
 def load_manifest(root=Path(".")):
+    config = root / CONFIG
+    if config.is_file():
+        data = tomllib.loads(config.read_text(encoding="utf-8"))
+        if "package" in data:
+            pkg = data["package"]
+            if not isinstance(pkg, dict):
+                raise PjpmError("config.toml [package] must be a table")
+            name = safe_name(pkg.get("name", ""))
+            version = safe_version(pkg.get("version", ""))
+            language = pkg.get("language", "payjar")
+            bins = data.get("bin", [])
+            if isinstance(bins, dict):
+                bins = [bins]
+            default = pkg.get("default-run")
+            selected = next((b for b in bins if b.get("name") == default), None) if default else (bins[0] if len(bins) == 1 else None)
+            lib = data.get("lib")
+            runtime = {"adapter": language, "entry": selected.get("path") if selected else None}
+            return {"format": "config", "name": name, "version": version, "language": language,
+                    "kind": "executable" if bins else "library", "description": pkg.get("description", ""),
+                    "build": data.get("build", {}), "runtime": runtime,
+                    "dependencies": data.get("dependencies", {}), "raw": data, "lib": lib}
     v2 = root / MANIFEST
     old = root / LEGACY
     if v2.exists():
@@ -250,7 +272,9 @@ def project_dependencies(manifest_dependencies=None):
             data = tomllib.loads(config.read_text(encoding="utf-8"))
         except (ValueError, OSError) as e:
             raise PjpmError(f"invalid config.toml: {e}") from e
-        declared = data.get("dependencies", {})
+        if "package" in data:
+            dependencies = {}
+        declared = manifest_dependencies if "package" in data and manifest_dependencies is not None else data.get("dependencies", {})
         if not isinstance(declared, dict):
             raise PjpmError("config.toml [dependencies] must be a TOML table")
         for name, constraint in declared.items():
@@ -567,26 +591,25 @@ def project_template(name, language, kind):
         entry = "src/main.mjs" if kind == "executable" else "src/library.mjs"
         source = f'console.log("Hello from {name}!");\n' if kind == "executable" else f'export function hello() {{ return "Hello from {name}!"; }}\n'
     manifest = f"""[package]
-schema = 2
 name = {json.dumps(name)}
 version = "0.1.0"
 description = ""
 kind = "{kind}"
 language = "{language}"
 
-[runtime]
-adapter = "{adapter}"
-entry = "{entry}"
-
-[dependencies]
 """
+    if kind == "library":
+        manifest += f'[lib]\nname = {json.dumps(name)}\npath = "{entry}"\n'
+    else:
+        manifest += f'[[bin]]\nname = {json.dumps(name)}\npath = "{entry}"\n'
+    manifest += '\n[dependencies]\n\n[build]\nbackend = "interpreter"\n\n[profile.dev]\ndebug = false\n\n[profile.release]\ndebug = false\n'
     return manifest, entry, source
 
 
 def initialize_project(root, name, language, kind, scaffold=False):
     manifest, entry, source = project_template(name, language, kind)
-    target = root / MANIFEST
-    if target.exists() or target.is_symlink() or (root / LEGACY).exists() or (root / LEGACY).is_symlink():
+    target = root / CONFIG
+    if any((root / name).exists() or (root / name).is_symlink() for name in (CONFIG, MANIFEST, LEGACY)):
         raise PjpmError("a package manifest already exists; existing projects are not overwritten")
     source_path = root / entry
     if scaffold and (source_path.exists() or source_path.is_symlink()):
@@ -605,7 +628,7 @@ def initialize_project(root, name, language, kind, scaffold=False):
         except Exception:
             target.unlink()
             raise
-    print(f"created {MANIFEST}" + (f" and {entry}" if scaffold else ""))
+    print(f"created {CONFIG}" + (f" and {entry}" if scaffold else ""))
 
 
 def cmd_init(args):
@@ -743,12 +766,12 @@ def install_graph(roots, locked):
 
 
 def change_dependency(name, constraint, approve_build=False):
-    path = Path(MANIFEST)
+    path = Path(CONFIG) if Path(CONFIG).is_file() else Path(MANIFEST)
     if not path.is_file() or path.is_symlink():
         raise PjpmError("pjpm requires a v2 project manifest; run pjpm init first")
     manifest = load_manifest()
-    if manifest["format"] != "v2":
-        raise PjpmError("pjpm requires a v2 pjpackage.toml; run pjpm init first")
+    if manifest["format"] not in ("v2", "config"):
+        raise PjpmError("pjpm requires a project config.toml or legacy v2 manifest; run pjpm init first")
     if constraint is None and name not in manifest["dependencies"]:
         raise PjpmError(f"{name} is not a dependency in {MANIFEST}")
     old_text = path.read_text(encoding="utf-8")
@@ -768,7 +791,7 @@ def change_dependency(name, constraint, approve_build=False):
 
 def cmd_add(args):
     name, constraint = parse_spec(args.package)
-    if not any(Path(filename).exists() for filename in (MANIFEST, LEGACY, "init.pj")):
+    if not any(Path(filename).exists() for filename in (CONFIG, MANIFEST, LEGACY, "init.pj")):
         raise PjpmError(
             "pjpm add needs a project manifest in the current directory. "
             "Create a separate project directory, run 'pjpm init' there, "
@@ -945,7 +968,10 @@ def cmd_build(args):
 
 def cmd_run(args):
     m=load_manifest(); r=m["runtime"]; adapter=r.get("adapter",m["language"]); entry=r.get("entry")
-    if adapter=="custom": vector=r.get("command")
+    if adapter in ("payjar", "pj"):
+        executable = shutil.which("PJC") or shutil.which("Payjar") or "PJC"
+        vector = [executable, "run", *args.args]
+    elif adapter=="custom": vector=r.get("command")
     else: vector=command_for(adapter,entry,args.args)
     code=run_vector(vector)
     if code: raise PjpmError(f"program exited with code {code}")
