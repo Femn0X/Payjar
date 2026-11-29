@@ -766,60 +766,27 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> String {
-        let mut re = String::new();
-        match self.cur().typ {
-            TokenType::Array => {
-                re += "Array";
-                self.eat(TokenType::Array);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
+        let token = self.cur();
+        let mut name = match token.typ {
+            TokenType::Array => "Array".to_owned(),
+            TokenType::Float => "Float".to_owned(),
+            TokenType::Int => "Int".to_owned(),
+            TokenType::Str => "Str".to_owned(),
+            TokenType::Null => "Null".to_owned(),
+            TokenType::ComplexType => "Complex".to_owned(),
+            TokenType::Identifier => token.value.clone(),
+            _ => super::sdk::fail(format!("TypeError: {:?} is not a valid type", token.value)),
+        };
+        let is_null = token.typ == TokenType::Null;
+        self.advance();
+        while self.cur().typ == TokenType::Multiply {
+            if is_null {
+                super::sdk::fail("TypeError: Null cannot be a pointer type".into());
             }
-            TokenType::Float => {
-                re += "Float";
-                self.eat(TokenType::Float);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            TokenType::Int => {
-                re += "Int";
-                self.eat(TokenType::Int);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            TokenType::Str => {
-                re += "Str";
-                self.eat(TokenType::Str);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            TokenType::Null => {
-                re += "Null";
-                self.eat(TokenType::Null);
-                if self.cur().typ == TokenType::Multiply {
-                    super::sdk::fail(format!("TypeError: Null cannot be a pointer type"));
-                }
-            }
-            
-            TokenType::ComplexType => {
-                re += "Complex";
-                self.eat(TokenType::ComplexType);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            // Bugfix: a type annotation naming anything other than the
-            // handful of builtins above -- including `Any` (which
-            // `check_node_type` already special-cased, expecting this to be
-            // reachable) and any user class or enum name (`Color`,
-            // `BankAccount`, ...) -- used to fall into the `_` arm below and
-            // hard-exit with "TypeError: ... is not a valid type" before the
-            // program ever ran. Any identifier is now accepted as a type
-            // name; `check_node_type` already treats non-builtin type names
-            // permissively (custom types are checked at runtime instead).
-            TokenType::Identifier => {
-                re += &self.cur().value.clone();
-                self.eat(TokenType::Identifier);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            _ => {
-                super::sdk::fail(format!("TypeError: {:?} is not a valid type", self.cur().value));
-            }
+            self.advance();
+            name.push('*');
         }
-        re
+        name
     }
 
     fn parse_var_decl(&mut self) -> AstNode {

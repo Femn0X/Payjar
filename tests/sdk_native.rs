@@ -151,3 +151,27 @@ fn json_pretty_option_and_recursive_values() {
     engine.run_statements("items.pop();").unwrap();
     assert_eq!(engine.run_statements("println(json.stringify(items));").unwrap().stdout, "[1,2]\n");
 }
+
+#[test]
+fn finally_runs_when_exception_handler_throws() {
+    let mut engine = Payjar::new();
+    let result = engine.run_statements(r#"
+        try {
+            try { throw "first"; }
+            except (inner) { throw "second"; }
+            finally { println("inner finally"); }
+        } except (outer) { println(outer); }
+        finally { println("outer finally"); }
+    "#).unwrap();
+    assert_eq!(result.stdout, "inner finally\nsecond\nouter finally\n");
+    assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
+}
+
+#[test]
+fn guest_exception_handler_does_not_swallow_exit_or_host_denials() {
+    let mut engine = Payjar::new();
+    for (statement, kind) in [("exit(7);", PayjarErrorKind::ExitRequested(7)), ("readFile(\"missing\");", PayjarErrorKind::Unsupported)] {
+        let program = format!("try {{ {statement} }} except (error) {{ println(error); }}");
+        assert_eq!(engine.run_statements(&program).unwrap_err().kind, kind);
+    }
+}
