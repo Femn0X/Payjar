@@ -17,9 +17,13 @@ const server = createServer(async (req, res) => {
     const asset = files.get(req.url);
     if (!asset) { res.writeHead(404); res.end(); return; }
     const data = await readFile(new URL(asset[0], import.meta.url));
-    res.writeHead(200, {'Content-Type': asset[1]});
+    res.writeHead(200, {'Content-Type': asset[1], 'X-Content-Type-Options': 'nosniff'});
     res.end(data);
-  } catch (error) { res.writeHead(500); res.end(String(error)); }
+  } catch (error) {
+    console.error('Test asset read failed', error);
+    res.writeHead(500, {'Content-Type': 'text/plain; charset=utf-8', 'X-Content-Type-Options': 'nosniff'});
+    res.end('Test asset read failed');
+  }
 });
 await new Promise((resolve, reject) => {
   server.once('error', reject);

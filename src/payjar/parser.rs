@@ -418,6 +418,9 @@ impl Parser {
                         i += 2;
                         let vstart = i;
                         while i < len && chars[i] != '}' { i += 1; }
+                        if i == len {
+                            super::sdk::fail("Syntax Error: unterminated template interpolation".into());
+                        }
                         let varexpr: String = chars[vstart..i].iter().collect();
                         i += 1;
                         let part_node = if let Some(dot_pos) = varexpr.find('.') {

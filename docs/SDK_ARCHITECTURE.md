@@ -67,3 +67,11 @@ The new portability workflow runs debug and release headless SDK tests and check
 ## Experimental browser binding
 
 Both headless WASM targets passed compile checks in [workflow 46281979061](https://github.com/Femn0X/Payjar/actions/runs/46281979061). The subsequent binding crate uses wasm-bindgen with a nightly-built unwinding standard library to investigate WebAssembly exception handling while preserving the original interpreter. It rejects abort-only builds. See [bindings/wasm/README.md](../bindings/wasm/README.md). Node and real Chromium regression tests cover the existing hello example, isolated persistent engines, structured failure and recovery, language exceptions, input, and reset. This is not yet a claim that browser execution passes; the separate workflow must validate it. No npm publishing or IDE migration is included.
+
+## Scan follow-up at 6ee6c6d
+
+The original browser workflow passed Node and Chromium execution tests, including language error recovery. All 15 build/test jobs passed, but the Perch PR summary reported 38 issues across 106 methods. The check output also includes refactoring suggestions; these are not proof of distinct exploitable vulnerabilities.
+
+This follow-up addresses verified defects: list pop bounds, exact integer ordering, invalid clamp bounds, malformed string/comment/template handling, JSON pretty-argument handling and bounded serialization of recursive values. The test HTTP server now sends generic plain-text failure responses. JSON serialization is capped at 128 levels; this is a documented resource limit, not a complete sandbox.
+
+Remaining review items include native process/environment APIs, native networking, legacy MD5 compatibility, large interpreter dispatch functions and complete portable explicit error propagation. Native shell and networking capabilities are intentionally available to trusted CLI programs but unavailable to the restricted SDK. These require explicit design review; no scanner exemptions or suppression were added. New tests require fresh CI validation.

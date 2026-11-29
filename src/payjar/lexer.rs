@@ -38,15 +38,18 @@ pub fn remove_comments(src: &str) -> String {
             // Block comment outside string
             i += 2;
             while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
-            i = (i + 2).min(n);
+            if i + 1 >= n {
+                super::sdk::fail("Lexer Error: unterminated block comment".into());
+            }
+            i += 2;
+            out.push(b' ');
         } else {
             out.push(bytes[i]);
             i += 1;
         }
     }
 
-    // SAFETY: We only copy bytes from a valid UTF-8 source.
-    unsafe { String::from_utf8_unchecked(out) }
+    String::from_utf8(out).unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid UTF-8 after comment removal".into()))
 }
 
 #[inline(always)]
@@ -102,8 +105,8 @@ impl<'a> Lexer<'a> {
             while self.pos < self.src.len() && (self.cur().is_ascii_alphanumeric() || self.cur() == b'_') {
                 self.advance();
             }
-            // SAFETY: identifiers are ASCII subsets of valid UTF-8.
-            let id = unsafe { std::str::from_utf8_unchecked(&self.src[start..self.pos]) };
+            let id = std::str::from_utf8(&self.src[start..self.pos])
+                .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid identifier encoding".into()));
             let tt = match id {
                 "import"    => TokenType::Import,
                 "public"    => TokenType::Public,
@@ -164,13 +167,15 @@ impl<'a> Lexer<'a> {
             if self.pos < self.src.len() && self.cur() == b'.' && self.peek().is_ascii_digit() {
                 self.advance();
                 while self.pos < self.src.len() && self.cur().is_ascii_digit() { self.advance(); }
-                let s = unsafe { std::str::from_utf8_unchecked(&self.src[start..self.pos]) };
+                let s = std::str::from_utf8(&self.src[start..self.pos])
+                    .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid number encoding".into()));
                 if self.imaginary_suffix() {
                     return Token::new(TokenType::ImaginaryLiteral, s);
                 }
                 return Token::new(TokenType::FloatLiteral, s);
             }
-            let s = unsafe { std::str::from_utf8_unchecked(&self.src[start..self.pos]) };
+            let s = std::str::from_utf8(&self.src[start..self.pos])
+                    .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid number encoding".into()));
             if self.imaginary_suffix() {
                 return Token::new(TokenType::ImaginaryLiteral, s);
             }
@@ -218,7 +223,10 @@ impl<'a> Lexer<'a> {
                     self.pos += ch.len_utf8();
                 }
             }
-            if self.pos < self.src.len() { self.advance(); }
+            if self.pos >= self.src.len() {
+                super::sdk::fail("Lexer Error: unterminated string".into());
+            }
+            self.advance();
             return Token::new(TokenType::StringLiteral, buf);
         }
 
@@ -228,10 +236,12 @@ impl<'a> Lexer<'a> {
             let start = self.pos;
             while self.pos < self.src.len() && self.cur() != b'`' { self.advance(); }
             // Copy into owned String before the mutable advance below.
-            let s: String = unsafe {
-                std::str::from_utf8_unchecked(&self.src[start..self.pos]).to_owned()
-            };
-            if self.pos < self.src.len() { self.advance(); }
+            let s = std::str::from_utf8(&self.src[start..self.pos])
+                .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid template encoding".into())).to_owned();
+            if self.pos >= self.src.len() {
+                super::sdk::fail("Lexer Error: unterminated template".into());
+            }
+            self.advance();
             return Token::new(TokenType::BacktickString, s);
         }
 
@@ -251,7 +261,10 @@ impl<'a> Lexer<'a> {
                     buf.push(ch);
                     self.pos += ch.len_utf8();
                 }
-                if self.pos < self.src.len() { self.advance(); }
+                if self.pos >= self.src.len() {
+                    super::sdk::fail("Lexer Error: unterminated regex string".into());
+                }
+                self.advance();
                 return Token::new(TokenType::RegexString, buf);
             } else {
                 super::sdk::fail(format!("Lexer Error: No quote found after §"));

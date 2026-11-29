@@ -76,7 +76,14 @@ pub fn eval_math_builtin(name: &str, args: Vec<Value>) -> Value {
         "min"   => { if args.is_empty(){super::sdk::fail(format!("math.min: need args"));} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; Value::Float(vals.into_iter().fold(f64::INFINITY,f64::min)) }
         "max"   => { if args.is_empty(){super::sdk::fail(format!("math.max: need args"));} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; Value::Float(vals.into_iter().fold(f64::NEG_INFINITY,f64::max)) }
         "sum"   => { if args.is_empty(){super::sdk::fail(format!("math.sum: need args"));} let vals:Vec<f64>=if args.len()==1{if let Value::List(l)=&args[0]{l.borrow().iter().map(|v|v.as_float()).collect()}else{vec![args[0].as_float()]}}else{args.iter().map(|v|v.as_float()).collect()}; let t:f64=vals.iter().sum(); if vals.iter().all(|x|x.fract()==0.0){Value::Int(t as i64)}else{Value::Float(t)} }
-        "clamp" => { need!(args,3); Value::Float(args[0].as_float().clamp(args[1].as_float(),args[2].as_float())) }
+        "clamp" => {
+            need!(args,3);
+            let (value, lower, upper) = (args[0].as_float(), args[1].as_float(), args[2].as_float());
+            if lower.is_nan() || upper.is_nan() || lower > upper {
+                super::sdk::fail("math.clamp: expected ordered, non-NaN bounds".into());
+            }
+            Value::Float(value.clamp(lower, upper))
+        }
         "lerp"  => { need!(args,3); let a=args[0].as_float();let b=args[1].as_float();let t=args[2].as_float(); Value::Float(a+(b-a)*t) }
         "gcd"   => { need!(args,2); let mut a=args[0].as_int().unsigned_abs();let mut b=args[1].as_int().unsigned_abs(); while b!=0{let t=b;b=a%b;a=t;} i64::try_from(a).map(Value::Int).unwrap_or_else(|_| Value::Float(a as f64)) }
         "lcm"   => { need!(args,2); let a=args[0].as_int().unsigned_abs();let b=args[1].as_int().unsigned_abs(); if a==0||b==0{return Value::Int(0);} let mut ga=a;let mut gb=b; while gb!=0{let t=gb;gb=ga%gb;ga=t;} { let value = (a/ga) as u128 * b as u128; i64::try_from(value).map(Value::Int).unwrap_or_else(|_| Value::Float(value as f64)) } }
@@ -117,7 +124,12 @@ pub fn eval_cmath_builtin(name: &str, args: Vec<Value>) -> Value {
 // JSON
 // ============================================================
 pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
-    fn val_to_json(v: &Value) -> serde_json::Value {
+    fn val_to_json(v: &Value, depth: usize) -> serde_json::Value {
+        // Match the bounded nesting of serde_json's default parser. This
+        // also prevents recursive guest collections from exhausting the stack.
+        if depth >= 128 {
+            super::sdk::fail("json: nesting limit exceeded (possibly cyclic value)".into());
+        }
         match v {
             Value::Int(i)   => serde_json::Value::Number(serde_json::Number::from(*i)),
             Value::Float(f) => serde_json::Number::from_f64(*f)
@@ -125,18 +137,18 @@ pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
                 .unwrap_or(serde_json::Value::Null),
             Value::Str(s)   => serde_json::Value::String(s.clone()),
             Value::Null     => serde_json::Value::Null,
-            Value::List(l)  => serde_json::Value::Array(l.borrow().iter().map(val_to_json).collect()),
+            Value::List(l)  => serde_json::Value::Array(l.borrow().iter().map(|value| val_to_json(value, depth + 1)).collect()),
             Value::Object(o)=> {
                 let mut map = serde_json::Map::new();
                 for f in &o.borrow().fields {
-                    map.insert(f.name.clone(), val_to_json(&f.val));
+                    map.insert(f.name.clone(), val_to_json(&f.val, depth + 1));
                 }
                 serde_json::Value::Object(map)
             }
             Value::Map(m) => {
                 let mut map = serde_json::Map::new();
                 for (k, v) in m.borrow().iter() {
-                    map.insert(k.clone(), val_to_json(v));
+                    map.insert(k.clone(), val_to_json(v, depth + 1));
                 }
                 serde_json::Value::Object(map)
             }
@@ -163,14 +175,14 @@ pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
     }
     match name {
         "stringify" => {
-            need!(args,1);
-            let pretty = args.len() >= 2 && args[1].as_int() != 0;
-            let j = val_to_json(&args[0]);
+            if !(1..=2).contains(&args.len()) { super::sdk::fail("json.stringify: expected 1 or 2 arguments".into()); }
+            let pretty = args.get(1).is_some_and(|value| value.as_int() != 0);
+            let j = val_to_json(&args[0], 0);
             let s = if pretty {
-                serde_json::to_string_pretty(&j).unwrap_or_default()
+                serde_json::to_string_pretty(&j)
             } else {
-                serde_json::to_string(&j).unwrap_or_default()
-            };
+                serde_json::to_string(&j)
+            }.unwrap_or_else(|error| super::sdk::fail(format!("json.stringify: {error}")));
             Value::Str(s)
         }
         "parse" => {
@@ -198,9 +210,9 @@ pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
             if args.len() < 2 { super::sdk::fail(format!("json.writeFile takes 2 args")); }
             let path = args[0].to_string_repr();
             let pretty = args.len() >= 3 && args[2].as_int() != 0;
-            let j = val_to_json(&args[1]);
+            let j = val_to_json(&args[1], 0);
             let s = if pretty { serde_json::to_string_pretty(&j) } else { serde_json::to_string(&j) }
-                .unwrap_or_default();
+                .unwrap_or_else(|error| super::sdk::fail(format!("json.writeFile: {error}")));
             fs::write(&path, s).unwrap_or_else(|e| {
                 super::sdk::fail(format!("json.writeFile: cannot write '{}': {}", path, e));
             });

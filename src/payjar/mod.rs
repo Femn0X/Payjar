@@ -1163,12 +1163,13 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
                     if is_comp {
                         runtime_error(format!("Runtime Error: '{}' is not supported between complex numbers (no natural ordering)", op));
                     }
-                    let (l, r) = if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
-                        (lv.as_float(), rv.as_float())
+                    let b = if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
+                        let (l, r) = (lv.as_float(), rv.as_float());
+                        match op { "<" => l < r, ">" => l > r, "<=" => l <= r, _ => l >= r }
                     } else {
-                        (lv.as_int() as f64, rv.as_int() as f64)
+                        let (l, r) = (lv.as_int(), rv.as_int());
+                        match op { "<" => l < r, ">" => l > r, "<=" => l <= r, _ => l >= r }
                     };
-                    let b = match op { "<" => l < r, ">" => l > r, "<=" => l <= r, _ => l >= r };
                     Value::Int(if b { 1 } else { 0 })
                 }
                 _    => { runtime_error(format!("Runtime Error: Unknown operator '{}'", op)); }
@@ -1293,9 +1294,14 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
                                 Value::Null
                             }
                             "pop" => {
+                                if avals.len() > 1 { runtime_error("pop() takes 0 or 1 argument".into()); }
                                 let mut items = l.borrow_mut();
-                                if items.is_empty() { runtime_error(format!("Runtime Error: pop from empty list")); }
-                                let idx = if !avals.is_empty() { avals[0].as_int() as usize } else { items.len() - 1 };
+                                if items.is_empty() { runtime_error("Runtime Error: pop from empty list".into()); }
+                                let idx = match avals.first() {
+                                    Some(value) => usize::try_from(value.as_int()).ok().filter(|&i| i < items.len())
+                                        .unwrap_or_else(|| runtime_error("Runtime Error: pop index out of range".into())),
+                                    None => items.len() - 1,
+                                };
                                 items.remove(idx)
                             }
                             "remove" => {

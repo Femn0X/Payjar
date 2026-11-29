@@ -110,3 +110,44 @@ fn configured_input_is_per_run_and_captured() {
         assert_eq!(engine.run_statements(code).unwrap().stdout, "name: number: hello\n42\n");
     }
 }
+
+#[test]
+fn malformed_literals_report_frontend_errors() {
+    let mut engine = Payjar::new();
+    for source in ["/* unfinished", "\"unfinished", "`unfinished", "§\"unfinished"] {
+        assert_eq!(engine.run_statements(source).unwrap_err().kind, PayjarErrorKind::Lex);
+    }
+    assert_eq!(engine.run_statements("println(`value: ${x`);").unwrap_err().kind, PayjarErrorKind::Parse);
+    assert_eq!(engine.run_statements("let/* separator */x:Int = 2; println(x);").unwrap().stdout, "2\n");
+}
+
+#[test]
+fn invalid_builtin_arguments_and_list_indices_are_errors() {
+    let mut engine = Payjar::new();
+    let error = engine.run_statements("math.clamp(1, 3, 2);").unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Runtime);
+    engine.run_statements("let items:Int* = [1, 2];").unwrap();
+    let error = engine.run_statements("items.pop(99);").unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Runtime);
+    assert_eq!(engine.run_statements("println(items);").unwrap().stdout, "[1, 2]\n");
+}
+
+#[test]
+fn large_integer_comparisons_keep_full_precision() {
+    let mut engine = Payjar::new();
+    let result = engine.run_statements("let a:Int = 9007199254740992; let b:Int = 9007199254740993; println(a < b); println(b > a);").unwrap();
+    assert_eq!(result.stdout, "1\n1\n");
+}
+
+#[test]
+fn json_pretty_option_and_recursive_values() {
+    let mut engine = Payjar::new();
+    let result = engine.run_statements("let items:Int* = [1, 2]; println(json.stringify(items, 1));").unwrap();
+    assert_eq!(result.stdout, "[\n  1,\n  2\n]\n");
+    engine.run_statements("items.append(items);").unwrap();
+    let error = engine.run_statements("json.stringify(items);").unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Runtime);
+    assert!(error.message.contains("nesting limit"));
+    engine.run_statements("items.pop();").unwrap();
+    assert_eq!(engine.run_statements("println(json.stringify(items));").unwrap().stdout, "[1,2]\n");
+}
