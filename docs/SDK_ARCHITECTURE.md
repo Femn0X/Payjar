@@ -125,3 +125,7 @@ The exported schema-1 source bundle can now be opened in Studio or passed to the
 ### Native workspace bindings
 
 The C ABI gains an additive `pj_run_workspace` entry point accepting a UTF-8 source-map JSON and entry path. Its return and allocation contract is identical to `pj_run`; old symbols are unchanged. Python detects the optional new symbol and exposes `run_workspace`, while retaining compatibility with older ABI-v1 libraries for single-source execution. C and Python integration tests verify imported package execution. The Studio bundle test waits for durable selected-file UI state rather than a transient autosave notification.
+
+## Explicit host package capabilities
+
+`HostPackages` registers named Rust callbacks explicitly on an engine. Guest `hostCall("Demo", "double", [21])` can invoke only a registered pair; default engines have no capabilities. Arguments and returns are JSON-compatible values with bounded conversion depth and node count, exact signed 64-bit integers, and explicit rejection of unsupported objects/tasks and non-finite floats. Registration does not load packages or execute installation scripts. This first adapter is an explicit host-call interface, not automatic foreign-language import syntax. Hosts must trust their registered callbacks; callback execution is not sandboxed or time-limited. Plain native CLI and default WASM/WASI engines have no registered callbacks.

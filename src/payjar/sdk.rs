@@ -4,7 +4,9 @@
 use super::{collect_imports, detect_package, load_builtin_package, run, tokenize, Env, Parser, BUILTIN_MODULE_NAMES};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use super::workspace;
+use super::{workspace, Value};
+mod bridge;
+pub use bridge::HostPackages;
 use std::fmt;
 use std::path::Path;
 use std::rc::Rc;
@@ -70,6 +72,7 @@ struct Capture {
     stage: PayjarErrorKind,
     output: ExecutionResult,
     input: Option<std::collections::VecDeque<String>>,
+    packages: HostPackages,
 }
 thread_local! {
     static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
@@ -148,6 +151,13 @@ pub(super) fn unavailable(operation: &str) -> ! {
     fail(message)
 }
 
+pub(super) fn host_call(args: Vec<Value>) -> Value {
+    // Drop the capture borrow before executing foreign code.
+    let packages = CAPTURE.with(|slot| slot.borrow().as_ref().map(|capture| capture.packages.clone()));
+    let Some(packages) = packages else { unavailable("hostCall"); };
+    bridge::call(&packages, args)
+}
+
 pub(super) fn stage(kind: PayjarErrorKind) {
     CAPTURE.with(|slot| slot.borrow_mut().as_mut().expect("active capture").stage = kind);
 }
@@ -159,6 +169,7 @@ pub(super) fn stage(kind: PayjarErrorKind) {
 pub struct Payjar {
     env: Env,
     config: PayjarConfig,
+    packages: HostPackages,
 }
 impl Default for Payjar {
     fn default() -> Self { Self::new() }
@@ -167,11 +178,13 @@ impl Payjar {
     /// Creates a restricted engine with the default configuration.
     pub fn new() -> Self { Self::with_config(PayjarConfig::new()) }
     /// Creates a restricted engine with the supplied configuration.
-    pub fn with_config(config: PayjarConfig) -> Self { Self { env: Env::new(), config } }
+    pub fn with_config(config: PayjarConfig) -> Self { Self { env: Env::new(), config, packages: HostPackages::default() } }
     /// Returns the engine configuration.
     pub fn config(&self) -> &PayjarConfig { &self.config }
     /// Replaces the configuration for future runs without resetting language state.
     pub fn set_config(&mut self, config: PayjarConfig) { self.config = config; }
+    /// Replace the explicitly allowed host callbacks. Reset does not revoke them.
+    pub fn set_host_packages(&mut self, packages: HostPackages) { self.packages = packages; }
     /// Clears all interpreter variables, functions, classes and enums.
     pub fn reset(&mut self) { self.env = Env::new(); }
     /// Returns the Cargo package version.
@@ -208,7 +221,8 @@ impl Payjar {
         let root = Rc::clone(&self.env.scope);
         CAPTURE.with(|slot| *slot.borrow_mut() = Some(Capture {
             stage: PayjarErrorKind::Lex, output: ExecutionResult::default(),
-            input: self.config.input.as_ref().map(|text| text.lines().map(str::to_owned).collect())
+            input: self.config.input.as_ref().map(|text| text.lines().map(str::to_owned).collect()),
+            packages: self.packages.clone()
         }));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let tokens = tokenize(source);

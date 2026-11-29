@@ -5,4 +5,4 @@
 //! hostile code: resource limits and portable error propagation are not implemented.
 
 pub mod payjar;
-pub use payjar::sdk::{ExecutionResult, Payjar, PayjarConfig, PayjarError, PayjarErrorKind};
+pub use payjar::sdk::{ExecutionResult, HostPackages, Payjar, PayjarConfig, PayjarError, PayjarErrorKind};

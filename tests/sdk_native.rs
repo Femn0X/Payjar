@@ -215,3 +215,22 @@ fn virtual_workspace_rejects_missing_cycles_and_root_escape() {
     }
     assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
 }
+
+#[test]
+fn explicit_host_packages_are_isolated_and_revocable() {
+    use payjar::HostPackages;
+    let mut engine = Payjar::new();
+    let mut packages = HostPackages::default();
+    packages.register("Demo", "double", |args| {
+        let n = args.first().and_then(serde_json::Value::as_i64).ok_or("expected integer")?;
+        Ok(serde_json::json!(n.checked_mul(2).ok_or("overflow")?))
+    }).unwrap();
+    let code = r#"println(hostCall("Demo", "double", [21]));"#;
+    assert_eq!(engine.run_statements(code).unwrap_err().kind, PayjarErrorKind::Unsupported);
+    engine.set_host_packages(packages);
+    assert_eq!(engine.run_statements(code).unwrap().stdout, "42\n");
+    assert_eq!(Payjar::new().run_statements(code).unwrap_err().kind, PayjarErrorKind::Unsupported);
+    assert_eq!(engine.run_statements(r#"hostCall("Demo", "double", ["bad"]);"#).unwrap_err().kind, PayjarErrorKind::Runtime);
+    engine.set_host_packages(HostPackages::default());
+    assert_eq!(engine.run_statements(code).unwrap_err().kind, PayjarErrorKind::Unsupported);
+}

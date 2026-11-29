@@ -17,6 +17,7 @@ pub fn eval_builtin_or_func(
     match name {
         // Python-inspired dir(): list visible names, or fields/methods of an object.
         "dir" => visible_names(env, args),
+        "hostCall" => crate::payjar::sdk::host_call(args),
         "toStr"   => { need!(args,1); Value::Str(args[0].to_string_repr()) }
         "toInt"   => { need!(args,1); match &args[0]{ Value::Str(s)=>Value::Int(s.trim().parse().unwrap_or(0)), v=>Value::Int(v.as_int()) } }
         "toFloat" => { need!(args,1); Value::Float(args[0].as_float()) }
