@@ -1,0 +1,27 @@
+name: Native C and Python SDKs
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  c-abi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --manifest-path bindings/c/Cargo.toml
+      - name: Compile and run the actual C client
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Ibindings/c/include bindings/c/tests/smoke.c -Lbindings/c/target/release -lpayjar_c -o /tmp/payjar-c-smoke
+          LD_LIBRARY_PATH=bindings/c/target/release /tmp/payjar-c-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: payjar-c-linux
+          path: |
+            bindings/c/include/payjar.h
+            bindings/c/target/release/libpayjar_c.so
+            bindings/c/target/release/libpayjar_c.a

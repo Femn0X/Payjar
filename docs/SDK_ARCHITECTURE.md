@@ -91,3 +91,7 @@ Native network helpers use the existing URL parser, validate ports and content t
 ## WASI command adapter
 
 The headless SDK is now used by a standalone WASI Preview 1 runner at [bindings/wasi](../bindings/wasi/README.md). It supports selected source files through preopened directories, inline code, statement fragments, buffered input and captured output with explicit exit status. CI uses Wasmtime and an unwinding standard library to validate real execution. The guest capability policy stays restricted. The prior 15 jobs passed at 6ce61cd; Perch remained failing (73 findings in 142 methods). Security review remains open and no release is authorized.
+
+## Native C ABI
+
+The C adapter at [bindings/c](../bindings/c/README.md) exposes opaque, thread-affine engines and independently owned result handles. ABI version 1 uses explicit length-delimited UTF-8, numeric error categories and a separate guest exit code. The adapter catches Rust unwinds at the boundary, checks null inputs and UTF-8, and never requires the foreign allocator to free Rust data. Invalid or dangling foreign pointers remain a caller contract; allocation failure and hard traps are not recoverable. A real compiled C client is included in CI. The Python wrapper will use this ABI without a second interpreter.

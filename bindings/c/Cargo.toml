@@ -1,0 +1,15 @@
+[package]
+name = "payjar-c"
+version = "1.5.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "payjar_c"
+crate-type = ["cdylib", "staticlib"]
+
+[dependencies]
+payjar = { package = "Payjar", path = "../..", default-features = false }
+
+[profile.release]
+panic = "unwind"

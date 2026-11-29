@@ -1,0 +1,56 @@
+#include "payjar.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static int equals(pj_bytes bytes, const char *expected) {
+    size_t len = strlen(expected);
+    return bytes.len == len && (len == 0 || memcmp(bytes.data, expected, len) == 0);
+}
+
+static pj_result *run(pj_engine *engine, const char *source, int32_t kind, const char *expected) {
+    pj_result *result = pj_run(engine, (const uint8_t *)source, strlen(source), 1);
+    assert(result != NULL);
+    assert(pj_result_kind(result) == kind);
+    assert(equals(pj_result_stdout(result), expected));
+    return result;
+}
+
+int main(void) {
+    assert(pj_abi_version() == 1);
+    assert(pj_version().len > 0);
+    pj_engine *a = pj_engine_new(), *b = pj_engine_new();
+    assert(a != NULL && b != NULL);
+    pj_result_free(run(a, "let x:Int = 40;", PJ_OK, ""));
+    pj_result_free(run(b, "let x:Int = 7;", PJ_OK, ""));
+    pj_result *held = run(a, "x = x + 2; println(x);", PJ_OK, "42\n");
+    pj_result_free(run(a, "println(1); sqrt(-1);", PJ_RUNTIME, "1\n"));
+    assert(equals(pj_result_stdout(held), "42\n"));
+    pj_result_free(held);
+    pj_result_free(run(a, "#", PJ_LEX, ""));
+    pj_result_free(run(a, "}", PJ_PARSE, ""));
+    pj_result_free(run(a, "readFile(\"secret\");", PJ_UNSUPPORTED, ""));
+    pj_result *exit_result = run(a, "exit(7);", PJ_EXIT_REQUESTED, "");
+    assert(pj_result_exit_code(exit_result) == 7);
+    pj_result_free(exit_result);
+    pj_result_free(run(a, "try { throw \"boom\"; } except (e) { println(e); }", PJ_OK, "boom\n"));
+    pj_result_free(run(a, "println(x);", PJ_OK, "42\n"));
+    assert(pj_engine_configure(a, 0, (const uint8_t *)"hello\n", 6) == PJ_OK);
+    pj_result_free(run(a, "println(readln(\"input: \"));", PJ_OK, "input: hello\n"));
+    const uint8_t bad[] = {0xff};
+    pj_result *invalid = pj_run(a, bad, sizeof(bad), 1);
+    assert(pj_result_kind(invalid) == PJ_INVALID_ARGUMENT);
+    pj_result_free(invalid);
+    invalid = pj_run(NULL, NULL, 0, 0);
+    assert(pj_result_kind(invalid) == PJ_INVALID_ARGUMENT);
+    pj_result_free(invalid);
+    assert(pj_engine_reset(a) == PJ_OK);
+    pj_result_free(run(a, "let x:Int = 3; println(x);", PJ_OK, "3\n"));
+    pj_result_free(run(b, "println(x);", PJ_OK, "7\n"));
+    pj_engine_free(a);
+    pj_engine_free(b);
+    pj_engine_free(NULL);
+    pj_result_free(NULL);
+    puts("C ABI execution, state, ownership and errors passed");
+    return 0;
+}

@@ -1,0 +1,178 @@
+//! Versioned C ABI for the restricted interpreter.
+//! Foreign callers must honor pointer lifetimes and thread ownership in the header.
+#![deny(unsafe_op_in_unsafe_fn)]
+#[cfg(not(panic = "unwind"))]
+compile_error!("The Payjar C ABI requires panic=unwind");
+
+use payjar::{Payjar, PayjarConfig, PayjarErrorKind};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ptr;
+
+const OK: i32 = 0;
+const LEX: i32 = 1;
+const PARSE: i32 = 2;
+const RUNTIME: i32 = 3;
+const UNSUPPORTED: i32 = 4;
+const EXIT_REQUESTED: i32 = 5;
+const IO: i32 = 6;
+const INTERNAL: i32 = 7;
+const INVALID_ARGUMENT: i32 = 8;
+
+pub struct Engine(Payjar);
+
+pub struct ResultHandle {
+    kind: i32,
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+    message: String,
+}
+
+#[repr(C)]
+pub struct Bytes {
+    pub data: *const u8,
+    pub len: usize,
+}
+
+impl Bytes {
+    fn from_str(text: &str) -> Self {
+        Self { data: text.as_ptr(), len: text.len() }
+    }
+    fn empty() -> Self {
+        Self { data: ptr::null(), len: 0 }
+    }
+}
+
+impl ResultHandle {
+    fn error(kind: i32, message: impl Into<String>) -> Self {
+        Self { kind, exit_code: 0, stdout: String::new(), stderr: String::new(), message: message.into() }
+    }
+}
+
+// SAFETY: the foreign caller guarantees that nonempty data points to a readable
+// allocation of len bytes for this call. No borrowed text is retained.
+unsafe fn text<'a>(data: *const u8, len: usize) -> Result<&'a str, &'static str> {
+    if len == 0 { return Ok(""); }
+    if data.is_null() || len > isize::MAX as usize { return Err("invalid byte buffer"); }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+    std::str::from_utf8(bytes).map_err(|_| "input is not valid UTF-8")
+}
+
+fn guarded_result(run: impl FnOnce() -> ResultHandle) -> *mut ResultHandle {
+    let result = catch_unwind(AssertUnwindSafe(run))
+        .unwrap_or_else(|_| ResultHandle::error(INTERNAL, "internal Rust panic"));
+    Box::into_raw(Box::new(result))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pj_abi_version() -> u32 { 1 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pj_version() -> Bytes { Bytes::from_str(Payjar::version()) }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pj_engine_new() -> *mut Engine {
+    catch_unwind(AssertUnwindSafe(|| Box::into_raw(Box::new(Engine(Payjar::new())))))
+        .unwrap_or(ptr::null_mut())
+}
+
+/// # Safety
+/// engine must be null or a live, exclusively owned engine pointer on its creating thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_engine_free(engine: *mut Engine) {
+    if !engine.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(engine) })));
+    }
+}
+
+/// # Safety
+/// The engine must be live and exclusively accessible on its creating thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_engine_reset(engine: *mut Engine) -> i32 {
+    let Some(engine) = (unsafe { engine.as_mut() }) else { return INVALID_ARGUMENT; };
+    catch_unwind(AssertUnwindSafe(|| engine.0.reset())).map(|_| OK).unwrap_or(INTERNAL)
+}
+
+/// # Safety
+/// The engine must be live and exclusive. Input must be a readable UTF-8 buffer
+/// of the given length, or null with zero length to disable input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_engine_configure(engine: *mut Engine, debug: u8, input: *const u8, len: usize) -> i32 {
+    let Some(engine) = (unsafe { engine.as_mut() }) else { return INVALID_ARGUMENT; };
+    let Ok(input_text) = (unsafe { text(input, len) }) else { return INVALID_ARGUMENT; };
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut config = PayjarConfig::new().debug(debug != 0);
+        if !input.is_null() { config = config.input(input_text); }
+        engine.0.set_config(config);
+    })).map(|_| OK).unwrap_or(INTERNAL)
+}
+
+/// # Safety
+/// The engine must be live and exclusive; source must be readable for len bytes.
+/// The returned result is independently owned and must be freed exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_run(engine: *mut Engine, source: *const u8, len: usize, statements: u8) -> *mut ResultHandle {
+    guarded_result(|| {
+        let Some(engine) = (unsafe { engine.as_mut() }) else {
+            return ResultHandle::error(INVALID_ARGUMENT, "null engine");
+        };
+        let source = match unsafe { text(source, len) } {
+            Ok(source) => source,
+            Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
+        };
+        let execution = if statements == 0 { engine.0.run(source) } else { engine.0.run_statements(source) };
+        match execution {
+            Ok(output) => ResultHandle { kind: OK, exit_code: 0, stdout: output.stdout, stderr: output.stderr, message: String::new() },
+            Err(error) => {
+                let (kind, exit_code) = match error.kind {
+                    PayjarErrorKind::Lex => (LEX, 0),
+                    PayjarErrorKind::Parse => (PARSE, 0),
+                    PayjarErrorKind::Runtime => (RUNTIME, 0),
+                    PayjarErrorKind::Unsupported => (UNSUPPORTED, 0),
+                    PayjarErrorKind::ExitRequested(code) => (EXIT_REQUESTED, code),
+                    PayjarErrorKind::Io => (IO, 0),
+                    PayjarErrorKind::Internal => (INTERNAL, 0),
+                };
+                ResultHandle { kind, exit_code, stdout: error.output.stdout, stderr: error.output.stderr, message: error.message }
+            }
+        }
+    })
+}
+
+/// # Safety
+/// result must be null or a live result pointer; returned views expire at free.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_result_kind(result: *const ResultHandle) -> i32 {
+    unsafe { result.as_ref() }.map_or(INVALID_ARGUMENT, |r| r.kind)
+}
+
+/// # Safety
+/// result must be null or a live result pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_result_exit_code(result: *const ResultHandle) -> i32 {
+    unsafe { result.as_ref() }.map_or(0, |r| r.exit_code)
+}
+
+macro_rules! result_bytes {
+    ($function:ident, $field:ident) => {
+        /// # Safety
+        /// result must be null or live. The returned bytes borrow the result.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn $function(result: *const ResultHandle) -> Bytes {
+            unsafe { result.as_ref() }.map_or_else(Bytes::empty, |r| Bytes::from_str(&r.$field))
+        }
+    };
+}
+
+result_bytes!(pj_result_stdout, stdout);
+result_bytes!(pj_result_stderr, stderr);
+result_bytes!(pj_result_message, message);
+
+/// # Safety
+/// result must be null or an exclusively owned result pointer returned by pj_run.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pj_result_free(result: *mut ResultHandle) {
+    if !result.is_null() {
+        drop(unsafe { Box::from_raw(result) });
+    }
+}
