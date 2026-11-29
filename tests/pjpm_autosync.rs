@@ -3,13 +3,12 @@ use std::{fs, path::Path, process::Command};
 
 fn run(root: &Path, _entry: &Path, override_script: Option<&Path>) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_Payjar"));
-    command.current_dir(root).arg("run").env_remove("PAYJAR_PJPM");
+    command.current_dir(root).arg("run").env_remove("PAYJAR_PJPM").env("PAYJAR_PYTHON", "python");
     if let Some(script) = override_script { command.env("PAYJAR_PJPM", script); }
     command.output().unwrap()
 }
 
 #[test]
-#[cfg(not(windows))]
 fn native_import_installs_declared_transitive_packages_and_reuses_cache() {
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("project");
@@ -62,7 +61,6 @@ fn project_targets_and_direct_file_rejection() {
 }
 
 #[test]
-#[cfg(not(windows))]
 fn native_config_path_dependencies_follow_nested_libraries() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -80,4 +78,27 @@ fn native_config_path_dependencies_follow_nested_libraries() {
     fs::remove_file(root.join("Helper/helper.pj")).unwrap();
     let result = run(&root.join("app"), &root.join("app/main.pj"), None);
     assert!(!result.status.success());
+}
+
+#[test]
+fn native_project_creation_uses_only_config_and_preserves_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let binary = env!("CARGO_BIN_EXE_Payjar");
+    let new = |args: &[&str]| Command::new(binary).current_dir(root).env("PAYJAR_PYTHON", "python").args(args).output().unwrap();
+    let created = new(&["new", "demo", "--bin"]);
+    assert!(created.status.success(), "{}", String::from_utf8_lossy(&created.stderr));
+    let project = root.join("demo");
+    assert!(project.join("config.toml").is_file());
+    assert!(!project.join("pjpackage.toml").exists());
+    let run = Command::new(binary).current_dir(&project).arg("run").output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    assert!(String::from_utf8_lossy(&run.stdout).contains("Hello from demo!"));
+    let before = fs::read(project.join("config.toml")).unwrap();
+    assert!(!new(&["new", "demo"]).status.success());
+    assert_eq!(fs::read(project.join("config.toml")).unwrap(), before);
+    let library = new(&["new", "DemoLib", "--lib"]);
+    assert!(library.status.success(), "{}", String::from_utf8_lossy(&library.stderr));
+    let result = Command::new(binary).current_dir(root.join("DemoLib")).arg("check").output().unwrap();
+    assert!(result.status.success());
 }

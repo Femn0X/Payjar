@@ -15,10 +15,10 @@ Or run directly with `python3 pjpm.py`. To make it available globally, copy `pjp
 
 ## Commands
 
-- `pjpm init [name]` — create a v2 manifest in the current directory.
-- `pjpm create <name>` — create a project directory and manifest.
+- `pjpm init [name]` — create a project config.toml in the current directory.
+- `pjpm create <name>` — create a project directory, config.toml and starter source.
 - `pjpm add <name>[@constraint]` — add and install a registry dependency.
-- `pjpm install` — install `pjpackage.toml` and/or `config.toml` dependencies and update `pjpm.lock`.
+- `pjpm install` — explicitly synchronize config.toml dependencies and update pjpm.lock; legacy manifests remain readable.
 - `pjpm sync` — install only missing/outdated configured dependencies, skip network when the local lock and cache are current.
 - `pjpm remove <name>` / `uninstall <name>` — remove a dependency.
 - `pjpm search <query>` or `search <name>@<constraint>` — discover packages and versions (for example `Geometry@1.0`).
@@ -40,19 +40,19 @@ Geometry = "1.0.1"
 # Future v2 packages may use constraints such as ^1.2.0
 ```
 
-Run `Payjar main.pj` as usual. The interpreter runs `pjpm sync` in the project directory when the project declares dependencies in `pjpackage.toml` or `config.toml`. It prefers a local `./Geometry/init.pj` if present, otherwise installs the requested version under `.pjpm/packages/Geometry/1.0.1/`. When the lockfile and installed files match the declarations, `pjpm sync` skips network access. The package's exact version/source commit is recorded in `pjpm.lock`; commit the lockfile for reproducible projects, but not the downloaded `.pjpm/` directory.
+Run `PJC run` in the configured project (use the built binary name `Payjar` if it is not installed as PJC). The interpreter runs `pjpm sync` in the project directory when the project declares dependencies in `pjpackage.toml` or `config.toml`. It prefers a local `./Geometry/init.pj` if present, otherwise installs the requested version under `.pjpm/packages/Geometry/1.0.1/`. When the lockfile and installed files match the declarations, `pjpm sync` skips network access. The package's exact version/source commit is recorded in `pjpm.lock`; commit the lockfile for reproducible projects, but not the downloaded `.pjpm/` directory.
 
 Payjar finds the nearest ancestor directory containing `pjpackage.toml`, `package.toml`, or `config.toml`, then falls back to the current working directory. This lets you invoke a project's script from another folder without mixing its dependencies with the compiler's configuration. You can install without running code via `python3 /path/to/pjpm.py install` or `python3 /path/to/pjpm.py sync` from the project directory. The native executable embeds the matching PJPM client. Python 3.11+ is required; a separate PJPM installation is not. An explicit trusted absolute `PAYJAR_PJPM` override or `PAYJAR_PYTHON` interpreter override is supported. Project-local scripts are not automatically launched.
 
 **Geometry note:** The original immutable `Geometry@1.0` package has malformed Payjar source. The companion [Geometry 1.0.1 registry PR](https://github.com/Femn0X/Payjar-Packages/pull/3) supplies an importable release without changing 1.0. Merge that registry PR before trying the example above.
 
-**Import behavior:** Only Payjar packages containing a valid `init.pj` can be imported directly. A Python, Rust, JavaScript, or other-language package can be downloaded and managed, but must expose a separately supported runtime bridge to be callable from Payjar; installing a package does **not** automatically transpile it.
+**Import behavior:** Payjar libraries with a valid `[lib].path` or legacy `init.pj` can be imported directly. A Python, Rust, JavaScript, or other-language package can be downloaded and managed, but must expose a separately supported runtime bridge to be callable from Payjar; installing a package does **not** automatically transpile it.
 
 **Safety:** Automatic installation only applies to declared project dependencies and their transitive dependencies; importing an undeclared package does not download it. Downloading/installing is non-executing; builds or custom package commands are not run automatically. Running imported Payjar source executes that code, so only use registries and packages you trust.
 
 ## Adding dependencies to a project
 
-`pjpm add` records a dependency in the **current project's** `pjpackage.toml`. Running it from the Payjar compiler repository without a package manifest is not supported. Create or open a separate project first:
+`pjpm add` records a dependency in the **current project's** `config.toml` (or its existing legacy v2 manifest). Running it from the Payjar compiler repository without a package manifest is not supported. Create or open a separate project first:
 
 ```sh
 mkdir -p ~/payjar-demo
@@ -121,7 +121,7 @@ Run the unit tests with `python -m unittest discover -s tests -v`.
 
 ## Project workflow (0.4 development)
 
-`pjpm create demo` creates a Payjar executable project containing `pjpackage.toml` and `main.pj`. `pjpm create Demo --kind library` creates a Payjar library with `init.pj`; library names must be Payjar identifiers. Use `--language python` or `--language javascript` for foreign-language starter projects. `pjpm init [name]` initializes a manifest in an existing directory and leaves source files alone unless `--scaffold` is specified. Existing project directories, manifests and source files are never silently overwritten. New projects default to Payjar rather than Python; existing manifests are unchanged.
+`pjpm create demo` creates a Payjar executable project containing `config.toml` and `main.pj`. `pjpm create Demo --kind library` creates a Payjar library with `init.pj`; library names must be Payjar identifiers. Use `--language python` or `--language javascript` for foreign-language starter projects. `pjpm init [name]` initializes a manifest in an existing directory and leaves source files alone unless `--scaffold` is specified. Existing project directories, manifests and source files are never silently overwritten. New projects default to Payjar rather than Python; existing manifests are unchanged.
 
 `pjpm status [--json] [--check]` checks declared, local and locked dependencies without network or writes. `pjpm install --offline` and `pjpm sync --offline` verify the existing cache and lock without attempting installation or build scripts; they fail if synchronization is needed. Offline mode does not restore missing archives. No dependency build is permitted in offline mode. The bare command now shows help, and each subcommand has a description. Existing commands and the uninstall alias remain available.
 

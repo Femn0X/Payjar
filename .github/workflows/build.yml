@@ -7,7 +7,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches: [main]
+    branches: [main, sdk/native-runtime-foundation]
   workflow_dispatch:
     inputs:
       publish_release:

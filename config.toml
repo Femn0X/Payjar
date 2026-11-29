@@ -1,9 +1,14 @@
-# PayJar runtime configuration
-# The interpreter always applies safe integer-constant folding.
-# Unsupported expressions continue through the normal interpreter.
+# Payjar example project configuration. The compiler itself is built with Cargo.
+[package]
+name = "payjar-examples"
+version = "0.1.0"
+default-run = "hello"
+
+[[bin]]
+name = "hello"
+path = "examples/hello.pj"
+
+[build]
 backend = "interpreter"
 
-# Optional project dependencies are installed with pjpm before execution.
-# Uncomment these lines (without the leading #) to try a registry package:
-# [dependencies]
-# Geometry = "1.0.1"
+[dependencies]

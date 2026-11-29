@@ -947,7 +947,7 @@ def cmd_remove(args):
 
 def offline_status():
     declarations = project_dependencies()
-    remote = remote_dependencies(declarations)
+    remote, local = dependency_graph_inputs(declarations)
     lock = read_lock()
     records = lock.get("packages", [])
     ready = packages_ready(remote) if remote else not records
@@ -955,7 +955,7 @@ def offline_status():
         "project": Path.cwd().name,
         "ready": ready,
         "declared": dict(sorted(declarations.items())),
-        "local": sorted(set(declarations) - set(remote)),
+        "local": sorted(local),
         "locked": records,
     }
 
@@ -977,7 +977,8 @@ def cmd_status(args):
         print(f"Project: {state['project']}")
         print("Dependencies: " + ("ready (offline)" if state["ready"] else "sync required"))
         for name, constraint in state["declared"].items():
-            print(f"  {name}  {constraint}" + (" (local)" if name in state["local"] else ""))
+            rendered = constraint.get("path") if isinstance(constraint, dict) else constraint
+            print(f"  {name}  {rendered}" + (" (local)" if name in state["local"] else ""))
         print(f"Locked packages: {len(state['locked'])}")
     if args.check and not state["ready"]:
         raise PjpmError("dependency state is not ready")
