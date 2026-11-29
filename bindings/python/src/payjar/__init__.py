@@ -53,7 +53,14 @@ _HostCallback = _ct.CFUNCTYPE(_ct.c_int32, _ct.c_void_p, _ct.c_void_p, _ct.c_siz
 def _load_library(path: str | _os.PathLike[str] | None):
     path = path if path is not None else _os.environ.get("PAYJAR_LIBRARY")
     if path is None:
-        raise ValueError("pass library= or set PAYJAR_LIBRARY to the built native library")
+        import sys
+        filename = {"win32": "payjar_c.dll", "darwin": "libpayjar_c.dylib"}.get(sys.platform)
+        if filename is None and sys.platform.startswith("linux"):
+            filename = "libpayjar_c.so"
+        bundled = _path.Path(__file__).parent / "_native" / (filename or "unsupported")
+        if not bundled.is_file():
+            raise ValueError("no bundled native library; pass library= or set PAYJAR_LIBRARY")
+        path = bundled
     lib = _ct.CDLL(str(_path.Path(path).expanduser().resolve(strict=True)))
     ptr = _ct.c_void_p
     size = _ct.c_size_t

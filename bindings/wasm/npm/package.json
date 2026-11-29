@@ -21,5 +21,15 @@
     }
   },
   "types": "./index.d.ts",
-  "files": ["browser.js", "node.js", "engine.js", "index.d.ts", "pkg-web", "pkg-node", "README.md"]
+  "files": [
+    "browser.js",
+    "node.js",
+    "engine.js",
+    "index.d.ts",
+    "pkg-web",
+    "pkg-node",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT"
 }

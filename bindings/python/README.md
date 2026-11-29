@@ -30,12 +30,12 @@ with Payjar(input="42\n") as engine:
 Engine state persists until reset or close. Use the context manager on the
 creating thread; do not share engines across threads. Returned strings are
 Python-owned copies. Guest host modules remain restricted and the interpreter
-is not a sandbox. Packaging native wheels and publishing to PyPI are separate
-tasks; the source package intentionally requires an explicitly supplied native
-library and is not published.
+is not a sandbox. CI builds platform-specific wheels containing the native library; install the matching wheel with pip and use Payjar() without configuring a library path. Source installs still require an explicit library. These are local-platform wheels (not audited manylinux wheels); PyPI publication remains disabled.
 
 Run offline pjpm bundles by loading their JSON on the Python host and calling `engine.run_workspace(bundle['entry'], bundle['files'])`. Use a matching newly built native library. Older ABI v1 libraries continue to support the original single-source methods.
 
 ## Explicit Python package callbacks
 
 Use `engine.run_with_host('println(hostCall("Demo", "double", [21]));', {"Demo": {"double": lambda n: n * 2}}, statements=True)`. Only supplied callables are allowed, for that run only. JSON-compatible arguments and results are copied; Python exceptions become runtime errors. Callbacks run synchronously in the host and must be trusted. No registry package is imported or loaded automatically, and callbacks cannot re-enter or close the active engine.
+
+To build a local wheel after building the C SDK, run `python bindings/python/build_wheel.py PATH_TO_NATIVE_LIBRARY --out wheelhouse`. The wheel is tagged for the build platform, includes the MIT license, and is verified by installing and executing the actual package in CI.

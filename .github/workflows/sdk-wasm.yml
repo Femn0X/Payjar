@@ -48,7 +48,8 @@ jobs:
           npm pack ./dist-npm --pack-destination package-artifacts
           consumer="$(mktemp -d)"
           cp tests/npm-consumer.mjs tests/npm-consumer.ts "$consumer/"
-          archive="$PWD/package-artifacts/payjar-sdk-1.5.0.tgz"
+          archive="$(find "$PWD/package-artifacts" -maxdepth 1 -name '*.tgz' -print -quit)"
+          test -f "$archive"
           cd "$consumer"
           npm init -y
           npm pkg set type=module

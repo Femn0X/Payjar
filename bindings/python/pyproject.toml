@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=75"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,9 +8,10 @@ version = "1.5.0"
 description = "Python adapter to the Payjar native C SDK"
 requires-python = ">=3.10"
 readme = "README.md"
+license = {file = "LICENSE"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-payjar = ["py.typed"]
+payjar = ["py.typed", "_native/*"]

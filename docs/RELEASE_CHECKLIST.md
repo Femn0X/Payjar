@@ -25,8 +25,7 @@ not constitute a general security sandbox.
   commit. Use workflow dispatch on main for path-filtered workflows if needed.
 - Ensure the Perch check from perchcode-bot is successful on that commit.
 - Review version consistency, license and SDK package metadata. Build and verify
-  fresh artifacts, checksums and installation instructions; native Python wheels,
-  Rust crate publication, npm publication and mobile/Tauri builds remain separate.
+  fresh artifacts, checksums and installation instructions; platform Python wheels are built/tested in CI; Rust crate publication, npm/PyPI publication and mobile/Tauri builds remain separate.
 - Protect the GitHub Actions `release` environment with required reviewers in
   repository settings (the workflow cannot itself configure those reviewers).
 - Create a version tag matching Cargo.toml only after the above checks.

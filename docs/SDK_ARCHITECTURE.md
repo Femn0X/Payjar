@@ -143,3 +143,7 @@ The cooperative step budget is also available through C `pj_engine_set_step_limi
 ## Release gate
 
 Version tag pushes now produce build artifacts only; publication is separately requested through workflow dispatch, checks main ancestry and matching Cargo version, and requires successful exact-commit main CI runs plus a successful Perch check from the expected app. The release action creates a draft, never an automatically public release. The release environment should be configured with required reviewers by the repository owner. Pure Python tests cover fail-closed gate behavior. See [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md). Registry publication and consolidated SDK release packages remain pending.
+
+## Installable Python distribution
+
+The Python SDK can now build platform-tagged wheels bundling the actual native library, with explicit library= and PAYJAR_LIBRARY overrides still supported. CI installs each platform wheel and runs the existing full integration suite without PAYJAR_LIBRARY. These are build-platform wheels, not certified manylinux or universal macOS wheels; no PyPI upload is enabled. The npm package now includes the MIT license, and Rust package metadata identifies the license/repository. The PJPM and PJC interface redesigns are intentionally separate from this SDK PR.

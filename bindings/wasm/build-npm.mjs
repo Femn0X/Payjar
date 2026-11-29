@@ -4,6 +4,7 @@ const dist = new URL('dist-npm/', root);
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 await cp(new URL('npm/', root), dist, { recursive: true });
+await cp(new URL('../../LICENSE', root), new URL('LICENSE', dist));
 for (const [target, type] of [['pkg-web', 'module'], ['pkg-node', 'commonjs']]) {
   const destination = new URL(target + '/', dist);
   await mkdir(destination, { recursive: true });
