@@ -40,17 +40,24 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         "tcpSend" => {
             if args.len() < 3 { crate::payjar::sdk::fail(format!("net.tcpSend() takes 3 args")); }
             let host = args[0].to_string_repr();
-            let port = args[1].as_int() as u16;
+            let port = u16::try_from(args[1].as_int()).ok().filter(|&p| p > 0)
+                .unwrap_or_else(|| crate::payjar::sdk::fail("net.tcpSend: invalid port".into()));
             let data = args[2].to_string_repr();
-            let addr = format!("{}:{}", host, port);
-            match TcpStream::connect(&addr) {
+            match TcpStream::connect((host.as_str(), port)) {
                 Err(e) => { pj_eprintln!("net.tcpSend connect error: {}", e); Value::Null }
                 Ok(mut stream) => {
-                    stream.set_read_timeout(Some(Duration::from_secs(10))).ok();
-                    stream.write_all(data.as_bytes()).ok();
-                    let mut buf = Vec::new();
-                    stream.read_to_end(&mut buf).ok();
-                    Value::Str(String::from_utf8_lossy(&buf).into_owned())
+                    let result = (|| -> std::io::Result<Vec<u8>> {
+                        stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+                        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+                        stream.write_all(data.as_bytes())?;
+                        let mut buf = Vec::new();
+                        stream.take(65_536).read_to_end(&mut buf)?;
+                        Ok(buf)
+                    })();
+                    match result {
+                        Ok(buf) => Value::Str(String::from_utf8_lossy(&buf).into_owned()),
+                        Err(error) => { pj_eprintln!("net.tcpSend: {error}"); Value::Null }
+                    }
                 }
             }
         }
@@ -90,7 +97,7 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
         "parseUrl" => {
             if args.is_empty() { crate::payjar::sdk::fail(format!("net.parseUrl() takes 1 arg")); }
             let url = args[0].to_string_repr();
-            let parts = parse_url_parts(&url);
+            let parts = parse_url_parts(&url).unwrap_or_else(|error| crate::payjar::sdk::fail(format!("net.parseUrl: {error}")));
             Value::List(std::rc::Rc::new(std::cell::RefCell::new(
                 parts.into_iter().map(Value::Str).collect()
             )))
@@ -99,23 +106,23 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
     }
 }
 
-fn parse_url_parts(url: &str) -> Vec<String> {
-    let (scheme, rest) = if let Some(s) = url.strip_prefix("https://") { ("https".to_string(), s) }
-                          else if let Some(s) = url.strip_prefix("http://") { ("http".to_string(), s) }
-                          else { ("".to_string(), url) };
-    let (hostport, path_query) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None    => (rest, "/"),
-    };
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => (h.to_string(), p.to_string()),
-        None => (hostport.to_string(), if scheme == "https" { "443".to_string() } else { "80".to_string() }),
-    };
-    let (path, query) = match path_query.find('?') {
-        Some(i) => (&path_query[..i], &path_query[i+1..]),
-        None    => (path_query, ""),
-    };
-    vec![scheme, host, port, path.to_string(), query.to_string()]
+fn parse_url_parts(input: &str) -> Result<Vec<String>, String> {
+    // Preserve support for a bare host in the parsing helper; requests
+    // require explicit HTTP(S) below. The URL parser handles IPv6 and queries.
+    let has_scheme = input.contains("://");
+    let source = if has_scheme { input.to_owned() } else { format!("http://{input}") };
+    let parsed = url::Url::parse(&source).map_err(|error| error.to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("only HTTP(S) URLs without credentials are supported".into());
+    }
+    let host = parsed.host_str().ok_or("missing host")?;
+    let port = parsed.port_or_known_default().ok_or("missing port")?;
+    if port == 0 { return Err("invalid port".into()); }
+    Ok(vec![
+        if has_scheme { parsed.scheme().to_owned() } else { String::new() },
+        host.to_owned(), port.to_string(), parsed.path().to_owned(),
+        parsed.query().unwrap_or("").to_owned(),
+    ])
 }
 
 fn get_req(url: &str) -> Result<String, String> {
@@ -135,6 +142,7 @@ fn post_req(url: &str, body: &str, content_type: &str) -> Result<String, String>
 
 fn https_fallback(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Result<(String, i64), String> {
     validate_url(url)?;
+    validate_content_type(ct)?;
     if cfg!(target_os = "windows") {
         // Values are passed via environment variables, never interpolated
         // into the script, so quotes in url/body cannot inject commands.
@@ -144,41 +152,34 @@ fn https_fallback(url: &str, method: &str, body: Option<&str>, ct: Option<&str>)
            .env("PJ_BODY", body.unwrap_or(""))
            .env("PJ_CT", ct.unwrap_or("application/x-www-form-urlencoded"));
         let script = if method == "POST" {
-            "$r = Invoke-WebRequest -Uri $env:PJ_URL -Method Post -Body $env:PJ_BODY -ContentType $env:PJ_CT -UseBasicParsing; Write-Output \"$($r.StatusCode)`n$($r.Content)\""
+            "$r = Invoke-WebRequest -Uri $env:PJ_URL -Method Post -Body $env:PJ_BODY -ContentType $env:PJ_CT -UseBasicParsing -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop; Write-Output \"$($r.StatusCode)`n$($r.Content)\""
         } else {
-            "$r = Invoke-WebRequest -Uri $env:PJ_URL -Method Get -UseBasicParsing; Write-Output \"$($r.StatusCode)`n$($r.Content)\""
+            "$r = Invoke-WebRequest -Uri $env:PJ_URL -Method Get -UseBasicParsing -TimeoutSec 15 -MaximumRedirection 0 -ErrorAction Stop; Write-Output \"$($r.StatusCode)`n$($r.Content)\""
         };
         let out = cmd.arg(script).output().map_err(|e| e.to_string())?;
+        if !out.status.success() { return Err(format!("HTTPS request failed: {}", out.status)); }
         let resp = String::from_utf8_lossy(&out.stdout);
         let mut lines = resp.lines();
-        let code = lines.next().and_then(|s| s.trim().parse::<i64>().ok()).unwrap_or(200);
+        let code = lines.next().ok_or("missing HTTP status")?.trim().parse::<i64>().map_err(|_| "invalid HTTP status")?;
         let body_out: Vec<&str> = lines.collect();
         Ok((body_out.join("\n"), code))
     } else {
         let mut cmd = Command::new("curl");
         // restrict protocols (no file://, ftp://, ...) and add a timeout
-        cmd.args(["-s", "-i", "--proto", "=http,https", "--max-time", "15", "-X", method]);
+        cmd.args(["-q", "-sS", "--proto", "=http,https", "--max-time", "15", "--max-filesize", "16777216", "--write-out", "\n%{http_code}", "-X", method]);
         if method == "POST" {
             if let Some(c) = ct { cmd.arg("-H").arg(format!("Content-Type: {}", c)); }
-            if let Some(b) = body { cmd.arg("-d").arg(b); }
+            if let Some(b) = body { cmd.arg("--data-raw").arg(b); }
         }
         // `--` ends option parsing so a URL can never be read as a flag
         cmd.arg("--").arg(url);
         let out = cmd.output().map_err(|e| e.to_string())?;
-        let resp = String::from_utf8_lossy(&out.stdout).to_string();
-
-        let mut parts = resp.splitn(2, "\r\n\r\n");
-        let headers = parts.next().unwrap_or("");
-        let body_out = parts.next().unwrap_or("").to_string();
-
-        let status_code = headers
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|code| code.parse().ok())
-            .unwrap_or(200);
-
-        Ok((body_out, status_code))
+        if !out.status.success() { return Err(format!("HTTPS request failed: {}", out.status)); }
+        let resp = String::from_utf8_lossy(&out.stdout);
+        let (body, status) = resp.rsplit_once('\n').ok_or("missing HTTP status")?;
+        let status_code = status.parse::<i64>().map_err(|_| "invalid HTTP status")?;
+        if !(100..=599).contains(&status_code) { return Err("invalid HTTP status".into()); }
+        Ok((body.to_owned(), status_code))
     }
 }
 
@@ -189,12 +190,21 @@ fn validate_url(url: &str) -> Result<(), String> {
     if url.chars().any(|c| c.is_control() || c == ' ' || c == '\'' || c == '"' || c == '`') {
         return Err("invalid characters in URL".into());
     }
+    parse_url_parts(url)?;
+    Ok(())
+}
+
+fn validate_content_type(content_type: Option<&str>) -> Result<(), String> {
+    if content_type.is_some_and(|value| value.chars().any(char::is_control)) {
+        return Err("invalid content type".into());
+    }
     Ok(())
 }
 
 fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Result<(String, i64), String> {
     validate_url(url)?;
-    let parts = parse_url_parts(url);
+    validate_content_type(ct)?;
+    let parts = parse_url_parts(url)?;
     let (scheme, host, port_str, path, query) = (&parts[0], &parts[1], &parts[2], &parts[3], &parts[4]);
 
     // Use platform HTTPS executor if scheme is HTTPS
@@ -202,14 +212,14 @@ fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Re
         return https_fallback(url, method, body, ct);
     }
 
-    let port: u16 = port_str.parse().unwrap_or(80);
+    let port: u16 = port_str.parse().map_err(|_| "invalid port")?;
     let full_path = if query.is_empty() { path.clone() } else { format!("{}?{}", path, query) };
     let addr = format!("{}:{}", host, port);
 
     let mut stream = TcpStream::connect(&addr)
         .map_err(|e| format!("connect {addr}: {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(15))).ok();
-    stream.set_write_timeout(Some(Duration::from_secs(10))).ok();
+    stream.set_read_timeout(Some(Duration::from_secs(15))).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
 
     let body_str = body.unwrap_or("");
     let ct_str   = ct.unwrap_or("application/x-www-form-urlencoded");
@@ -229,7 +239,8 @@ fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Re
     let mut status_line = String::new();
     reader.read_line(&mut status_line).map_err(|e| e.to_string())?;
     let status_code: i64 = status_line.split_whitespace().nth(1)
-        .and_then(|s| s.parse().ok()).unwrap_or(0);
+        .and_then(|s| s.parse().ok()).filter(|status| (100..=599).contains(status))
+        .ok_or("invalid HTTP status")?;
 
     // Skip headers
     loop {
@@ -240,7 +251,22 @@ fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Re
 
     // Read body
     let mut resp_body = String::new();
-    reader.read_to_string(&mut resp_body).map_err(|e| e.to_string())?;
+    const MAX_BODY: u64 = 16 * 1024 * 1024;
+    reader.take(MAX_BODY + 1).read_to_string(&mut resp_body).map_err(|e| e.to_string())?;
+    if resp_body.len() as u64 > MAX_BODY { return Err("HTTP response body exceeds limit".into()); }
 
     Ok((resp_body, status_code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn url_components_include_query_without_explicit_path() {
+        assert_eq!(parse_url_parts("https://example.com?q=1").unwrap(), ["https","example.com","443","/","q=1"]);
+        assert_eq!(parse_url_parts("http://[::1]:8080/path?q=1").unwrap(), ["http","[::1]","8080","/path","q=1"]);
+        assert!(parse_url_parts("http://example.com:99999").is_err());
+        assert!(parse_url_parts("http://user:pass@example.com").is_err());
+        assert!(validate_content_type(Some("text/plain\n")).is_err());
+    }
 }

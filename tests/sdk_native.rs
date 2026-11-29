@@ -175,3 +175,13 @@ fn guest_exception_handler_does_not_swallow_exit_or_host_denials() {
         assert_eq!(engine.run_statements(&program).unwrap_err().kind, kind);
     }
 }
+
+#[test]
+fn integer_sum_and_byte_encoding_validate_boundaries() {
+    let mut engine = Payjar::new();
+    let result = engine.run_statements("println(math.sum(9007199254740993, 1)); println(typeOf(math.sum(9223372036854775807, 1)));").unwrap();
+    assert_eq!(result.stdout, "9007199254740994\nfloat\n");
+    let error = engine.run_statements("base64.encodeBytes([256]);").unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Runtime);
+    assert_eq!(engine.run_statements("println(base64.encodeBytes([65]));").unwrap().stdout, "QQ==\n");
+}

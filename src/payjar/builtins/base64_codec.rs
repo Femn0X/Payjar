@@ -20,7 +20,7 @@ pub fn eval_base64_builtin(name: &str, args: Vec<Value>) -> Value {
         "encodeBytes" => {
             need!(args,1);
             if let Value::List(l) = &args[0] {
-                let bytes: Vec<u8> = l.borrow().iter().map(|v| v.as_int() as u8).collect();
+                let bytes: Vec<u8> = l.borrow().iter().map(|v| u8::try_from(v.as_int()).unwrap_or_else(|_| crate::payjar::sdk::fail("base64.encodeBytes: byte must be in 0..=255".into()))).collect();
                 Value::Str(STANDARD.encode(&bytes))
             } else { crate::payjar::sdk::fail(format!("base64.encodeBytes: need list")); }
         }
