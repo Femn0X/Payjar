@@ -151,3 +151,7 @@ The Python SDK can now build platform-tagged wheels bundling the actual native l
 ## SDK security review: workspace and capability boundaries
 
 The resolver now validates canonical source-map keys, bounds path length and total import requests (including duplicate imports), and rechecks named package identity even if the same file was previously imported by a quoted path. The WASM JSON entry point rejects oversized workspace transport before parsing. Regression tests cover these cases and privileged built-in aliases. This is a targeted review, not a clean security audit: native CLI shell/network/environment capabilities remain intentionally privileged; the C ABI still requires valid caller pointers; resource accounting is cooperative and host callbacks are trusted. Perch remains enabled and outstanding findings still require review.
+
+## Consolidated SDK distribution
+
+The gated release workflow now records the verified exact-commit main CI run IDs, downloads the named SDK artifacts from those runs, verifies the expected artifact set and key files, and assembles payjar-sdk.zip plus SHA256SUMS. The archive contains its source commit, workflow run IDs and file hashes. It is attached only to a gated draft GitHub release. Unit tests use local fixture artifacts; the live GitHub artifact collection and draft release require successful security review and explicit tag dispatch and have not yet been executed. PJPM/PJC redesign is out of scope.

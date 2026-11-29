@@ -7,6 +7,8 @@ on:
       - "tests/test_pjpm.py"
       - "scripts/release_gate.py"
       - "tests/test_release_gate.py"
+      - "scripts/assemble_sdk.py"
+      - "tests/test_sdk_distribution.py"
       - ".github/workflows/pjpm.yml"
   pull_request:
     paths:
@@ -15,6 +17,8 @@ on:
       - "tests/test_pjpm.py"
       - "scripts/release_gate.py"
       - "tests/test_release_gate.py"
+      - "scripts/assemble_sdk.py"
+      - "tests/test_sdk_distribution.py"
       - ".github/workflows/pjpm.yml"
   workflow_dispatch: {}
 permissions:

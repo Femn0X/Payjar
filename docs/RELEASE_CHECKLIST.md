@@ -34,7 +34,7 @@ not constitute a general security sandbox.
   The workflow checks main ancestry, tag/version and all required successful
   main CI runs plus Perch on the exact commit before invoking the release action.
   The resulting release is a draft and still requires manual review/publication.
-- SDK distribution artifacts remain CI artifacts; no registry upload is enabled.
+- The gated draft release collects the tested same-commit C libraries and headers, Python platform wheels, npm tarball, WASM bindings, WASI executable and Studio build into payjar-sdk.zip with an embedded per-file SHA-256 manifest and a bundle checksum. No registry upload is enabled. Rust consumers can use the source checkout; no crates.io package is published.
 
 If a required check is missing, pending or failed, the gate blocks the release.
 No release tags, GitHub Releases or registry packages were created by this PR.

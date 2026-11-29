@@ -64,6 +64,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-version")
     parser.add_argument("--require-security", action="store_true")
+    parser.add_argument("--write-runs", type=Path, help="Record verified CI run IDs after all checks pass")
     args = parser.parse_args()
     try:
         if args.verify_version is not None:
@@ -74,14 +75,18 @@ def main():
         sha = os.environ["GITHUB_SHA"]
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise GateError("Invalid GitHub repository or commit")
+        verified = {}
         for workflow in REQUIRED_WORKFLOWS:
             pages = api(f"repos/{repo}/actions/workflows/{workflow}/runs?head_sha={sha}&branch=main&per_page=100")
             run = select_main_run([item for page in pages for item in page["workflow_runs"]], sha, workflow)
+            verified[workflow] = run
             print(f"{workflow}: verified run {run}")
         if args.require_security:
             pages = api(f"repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100")
             verify_security([item for page in pages for item in page["check_runs"]])
             print("Perch security check passed")
+        if args.write_runs is not None:
+            args.write_runs.write_text(json.dumps({"repository": repo, "commit": sha, "runs": verified}, indent=2) + "\n", encoding="utf-8")
         print(f"Release readiness checks passed for {sha}")
         return 0
     except (GateError, KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
