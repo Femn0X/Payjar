@@ -147,3 +147,7 @@ Version tag pushes now produce build artifacts only; publication is separately r
 ## Installable Python distribution
 
 The Python SDK can now build platform-tagged wheels bundling the actual native library, with explicit library= and PAYJAR_LIBRARY overrides still supported. CI installs each platform wheel and runs the existing full integration suite without PAYJAR_LIBRARY. These are build-platform wheels, not certified manylinux or universal macOS wheels; no PyPI upload is enabled. The npm package now includes the MIT license, and Rust package metadata identifies the license/repository. The PJPM and PJC interface redesigns are intentionally separate from this SDK PR.
+
+## SDK security review: workspace and capability boundaries
+
+The resolver now validates canonical source-map keys, bounds path length and total import requests (including duplicate imports), and rechecks named package identity even if the same file was previously imported by a quoted path. The WASM JSON entry point rejects oversized workspace transport before parsing. Regression tests cover these cases and privileged built-in aliases. This is a targeted review, not a clean security audit: native CLI shell/network/environment capabilities remain intentionally privileged; the C ABI still requires valid caller pointers; resource accounting is cooperative and host callbacks are trusted. Perch remains enabled and outstanding findings still require review.

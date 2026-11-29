@@ -38,3 +38,7 @@ not constitute a general security sandbox.
 
 If a required check is missing, pending or failed, the gate blocks the release.
 No release tags, GitHub Releases or registry packages were created by this PR.
+
+## Scope boundary
+
+PJC command-line redesign and PJPM UX/registry redesign are deferred to separate follow-up PRs. This SDK PR retains their existing behavior except for the additive portable workspace export and release safeguards already documented. Do not equate passing integration tests with an independent security audit.

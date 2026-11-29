@@ -109,6 +109,10 @@ impl PayjarEngine {
     /// Run an in-memory workspace. JSON is only the transport for a string map.
     #[wasm_bindgen(js_name = runWorkspace)]
     pub fn run_workspace(&mut self, entry: &str, files_json: &str) -> Result<ExecutionResult, JsValue> {
+        if files_json.len() > 52 * 1024 * 1024 {
+            return Err(js_error(PayjarError { kind: PayjarErrorKind::Runtime,
+                message: "Resource limit: workspace JSON exceeds size limit".into(), output: Default::default() }));
+        }
         let files = serde_json::from_str::<std::collections::BTreeMap<String, String>>(files_json)
             .map_err(|error| js_error(PayjarError { kind: PayjarErrorKind::Unsupported,
                 message: format!("Invalid workspace: {error}"), output: Default::default() }))?;

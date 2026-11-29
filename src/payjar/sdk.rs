@@ -279,6 +279,13 @@ impl Payjar {
             || files.values().map(String::len).sum::<usize>() > MAX_WORKSPACE {
             return Err(input_error("workspace source limits exceeded"));
         }
+        for path in files.keys() {
+            if workspace::canonical_entry(path).as_deref() != Ok(path.as_str()) {
+                return Err(PayjarError { kind: PayjarErrorKind::Unsupported,
+                    message: "Import Error: workspace source keys must be canonical relative paths".into(),
+                    output: ExecutionResult::default() });
+            }
+        }
         let entry = workspace::canonical_entry(entry).map_err(|message| PayjarError {
             kind: PayjarErrorKind::Unsupported, message, output: ExecutionResult::default(),
         })?;

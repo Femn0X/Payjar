@@ -272,3 +272,40 @@ fn source_and_output_limits_report_errors() {
     assert!(err.output.stdout.len() <= 1024*1024);
     assert_eq!(engine.run_statements("println(1);").unwrap().stdout, "1\n");
 }
+
+#[test]
+fn workspace_package_identity_is_checked_even_after_path_import() {
+    use std::collections::BTreeMap;
+    let files = BTreeMap::from([
+        ("main.pj".into(), r#"import "Demo/init.pj"; import Demo; public class main(@self) {}"#.into()),
+        ("Demo/init.pj".into(), "package Wrong; func answer() -> Int { return 42; }".into()),
+    ]);
+    let err = Payjar::new().run_workspace("main.pj", &files).unwrap_err();
+    assert_eq!(err.kind, PayjarErrorKind::Unsupported);
+    assert!(err.message.contains("must declare package Demo"));
+}
+
+#[test]
+fn workspace_rejects_noncanonical_keys_and_excessive_imports() {
+    use std::collections::BTreeMap;
+    let mut engine = Payjar::new();
+    let files = BTreeMap::from([
+        ("main.pj".into(), "public class main(@self) {}".into()),
+        ("../outside.pj".into(), "".into()),
+    ]);
+    assert!(engine.run_workspace("main.pj", &files).unwrap_err().message.contains("canonical relative paths"));
+    let files = BTreeMap::from([("main.pj".into(),
+        format!("{} public class main(@self) {{}}", "import math; ".repeat(513)))]);
+    assert!(engine.run_workspace("main.pj", &files).unwrap_err().message.contains("import count"));
+}
+
+#[test]
+fn privileged_builtin_aliases_cannot_bypass_sdk_policy() {
+    let mut engine = Payjar::new();
+    for (module, method) in [("os", "getcwd()"), ("net", "get(\"https://example.invalid\")"),
+        ("system", "exit(0)"), ("json", "readFile(\"missing\")"), ("hash", "sha256File(\"missing\")")] {
+        let source = format!("import {module} as restricted; public class main(@self) {{ restricted.{method}; }}");
+        assert_eq!(engine.run(&source).unwrap_err().kind, PayjarErrorKind::Unsupported, "{module}");
+    }
+    assert_eq!(engine.run_statements("println(42);").unwrap().stdout, "42\n");
+}

@@ -5,12 +5,15 @@ use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 const MAX_IMPORT_DEPTH: usize = 64;
 const MAX_FILES: usize = 512;
+const MAX_IMPORTS: usize = 512;
+const MAX_PATH: usize = 1024;
 
 fn import_error(message: impl std::fmt::Display) -> ! {
     sdk::abort(PayjarErrorKind::Unsupported, format!("Import Error: {message}"))
 }
 
 fn normalize(base: &str, requested: &str) -> Result<String, String> {
+    if requested.len() > MAX_PATH { return Err("workspace path too long".into()); }
     let requested = requested.replace('\\', "/");
     if requested.is_empty() || requested.contains(':') || requested.chars().any(char::is_control) {
         return Err("invalid workspace path".into());
@@ -30,7 +33,9 @@ fn normalize(base: &str, requested: &str) -> Result<String, String> {
         }
     }
     if parts.is_empty() { return Err("empty workspace path".into()); }
-    Ok(parts.join("/"))
+    let path = parts.join("/");
+    if path.len() > MAX_PATH { return Err("workspace path too long".into()); }
+    Ok(path)
 }
 
 pub(super) fn canonical_entry(entry: &str) -> Result<String, String> {
@@ -47,7 +52,8 @@ pub(super) struct Plan(Vec<Import>);
 struct Resolver<'a> {
     files: &'a BTreeMap<String, String>,
     stack: Vec<String>,
-    loaded: BTreeMap<String, AstNode>,
+    loaded: BTreeMap<String, (AstNode, Option<String>)>,
+    imports_seen: usize,
     installed_aliases: BTreeSet<(String, Option<String>)>,
     plan: Vec<Import>,
 }
@@ -72,6 +78,8 @@ impl Resolver<'_> {
 
     fn walk(&mut self, from: &str, imports: Vec<(String, Option<String>)>) {
         for (request, alias) in imports {
+            self.imports_seen += 1;
+            if self.imports_seen > MAX_IMPORTS { import_error("workspace import count limit exceeded"); }
             if BUILTIN_MODULE_NAMES.contains(&request.as_str()) {
                 self.plan.push(Import::Builtin(request, alias));
                 continue;
@@ -79,6 +87,14 @@ impl Resolver<'_> {
             let (path, expected_package) = self.locate(from, &request);
             if self.stack.contains(&path) {
                 import_error(format!("circular import: {} -> {path}", self.stack.join(" -> ")));
+            }
+            // A file first imported by path must still satisfy a later named package lookup.
+            if let Some((_, declared)) = self.loaded.get(&path) {
+                if let Some(expected) = &expected_package {
+                    if declared.as_ref() != Some(expected) {
+                        import_error(format!("{path} must declare package {expected}"));
+                    }
+                }
             }
             if self.installed_aliases.contains(&(path.clone(), alias.clone())) { continue; }
             let first = !self.loaded.contains_key(&path);
@@ -90,8 +106,9 @@ impl Resolver<'_> {
                 sdk::stage(PayjarErrorKind::Lex);
                 let tokens = tokenize(source);
                 sdk::stage(PayjarErrorKind::Parse);
+                let declared = detect_package(&tokens);
                 if let Some(expected) = &expected_package {
-                    if detect_package(&tokens).as_ref() != Some(expected) {
+                    if declared.as_ref() != Some(expected) {
                         import_error(format!("{path} must declare package {expected}"));
                     }
                 }
@@ -100,11 +117,11 @@ impl Resolver<'_> {
                 self.stack.push(path.clone());
                 self.walk(&path, dependencies);
                 self.stack.pop();
-                self.loaded.insert(path.clone(), ast);
+                self.loaded.insert(path.clone(), (ast, declared));
             }
             self.installed_aliases.insert((path.clone(), alias.clone()));
             self.plan.push(Import::Library {
-                ast: self.loaded[&path].clone(), path, alias, first,
+                ast: self.loaded[&path].0.clone(), path, alias, first,
             });
         }
     }
@@ -114,7 +131,7 @@ pub(super) fn resolve(entry: &str, files: &BTreeMap<String, String>, imports: Ve
     if files.len() > MAX_FILES { import_error("too many workspace files"); }
     let mut resolver = Resolver {
         files, stack: vec![entry.to_owned()], loaded: BTreeMap::new(),
-        installed_aliases: BTreeSet::new(), plan: Vec::new(),
+        installed_aliases: BTreeSet::new(), plan: Vec::new(), imports_seen: 0,
     };
     resolver.walk(entry, imports);
     Plan(resolver.plan)
