@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse, functools, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, tomllib, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 REGISTRY = os.environ.get("PJPM_REGISTRY", "https://github.com/Femn0X/Payjar-Packages")
 API = "https://api.github.com"
 LOCK = "pjpm.lock"
@@ -457,32 +457,98 @@ def run_vector(vector, cwd=Path("."), approved=False):
     print("$ "+" ".join(vector))
     return subprocess.run([exe,*vector[1:]],cwd=cwd,check=False).returncode
 
-def cmd_init(args):
-    name=safe_name(args.name or Path.cwd().name)
-    if Path(MANIFEST).exists(): raise PjpmError(f"{MANIFEST} already exists")
-    Path(MANIFEST).write_text(f'''[package]
+PROJECT_LANGUAGES = ("payjar", "python", "javascript")
+PROJECT_KINDS = ("executable", "library")
+
+
+def project_template(name, language, kind):
+    """Return a manifest and an optional source template without writing files."""
+    safe_name(name)
+    if language not in PROJECT_LANGUAGES or kind not in PROJECT_KINDS:
+        raise PjpmError("unsupported project language or kind")
+    if language == "payjar":
+        if kind == "library":
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise PjpmError("Payjar library names must be valid identifiers")
+            entry = "init.pj"
+            source = f"package {name};\n\nfunc hello() -> String {{ return \"Hello from {name}!\"; }}\n"
+        else:
+            entry = "main.pj"
+            source = f'public class main(@self) {{\n    println("Hello from {name}!");\n}}\n'
+        adapter = "payjar"
+    elif language == "python":
+        adapter = "python"
+        entry = "src/main.py" if kind == "executable" else "src/library.py"
+        source = f'print("Hello from {name}!")\n' if kind == "executable" else f'def hello():\n    return "Hello from {name}!"\n'
+    else:
+        adapter = "node"
+        entry = "src/main.mjs" if kind == "executable" else "src/library.mjs"
+        source = f'console.log("Hello from {name}!");\n' if kind == "executable" else f'export function hello() {{ return "Hello from {name}!"; }}\n'
+    manifest = f"""[package]
 schema = 2
-name = "{name}"
+name = {json.dumps(name)}
 version = "0.1.0"
 description = ""
-kind = "library"
-language = "python"
+kind = "{kind}"
+language = "{language}"
 
 [runtime]
-adapter = "python"
-entry = "src/main.py"
+adapter = "{adapter}"
+entry = "{entry}"
 
 [dependencies]
-''')
-    print(f"created {MANIFEST}")
+"""
+    return manifest, entry, source
+
+
+def initialize_project(root, name, language, kind, scaffold=False):
+    manifest, entry, source = project_template(name, language, kind)
+    target = root / MANIFEST
+    if target.exists() or target.is_symlink() or (root / LEGACY).exists() or (root / LEGACY).is_symlink():
+        raise PjpmError("a package manifest already exists; existing projects are not overwritten")
+    source_path = root / entry
+    if scaffold and (source_path.exists() or source_path.is_symlink()):
+        raise PjpmError(f"source already exists: {entry}; use init without --scaffold")
+    # Exclusive creation also rejects dangling links. Never truncate existing files.
+    with target.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(manifest)
+    if scaffold:
+        try:
+            if source_path.parent != root:
+                if source_path.parent.is_symlink():
+                    raise PjpmError("source directory is a symbolic link")
+                source_path.parent.mkdir(exist_ok=True)
+            with source_path.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(source)
+        except Exception:
+            target.unlink()
+            raise
+    print(f"created {MANIFEST}" + (f" and {entry}" if scaffold else ""))
+
+
+def cmd_init(args):
+    initialize_project(Path.cwd(), safe_name(args.name or Path.cwd().name),
+                       getattr(args, "language", "payjar"), getattr(args, "kind", "executable"),
+                       getattr(args, "scaffold", False))
+
 
 def cmd_create(args):
-    name=safe_name(args.name); Path(name).mkdir(parents=True,exist_ok=True)
-    old=Path.cwd()
-    os.chdir(name)
-    try: cmd_init(argparse.Namespace(name=name))
-    finally: os.chdir(old)
+    name = safe_name(args.name)
+    language, kind = getattr(args, "language", "payjar"), getattr(args, "kind", "executable")
+    # Validate before creating a directory.
+    project_template(name, language, kind)
+    root = Path(name)
+    try:
+        root.mkdir()
+    except FileExistsError as error:
+        raise PjpmError(f"project directory already exists: {name}; use pjpm init inside it") from error
+    try:
+        initialize_project(root, name, language, kind, True)
+    except Exception:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
     print(f"created project ./{name}")
+
 
 def resolve_graph(root_dependencies, locked=None):
     """Choose compatible releases with backtracking, then return dependencies first."""
@@ -592,6 +658,8 @@ def lock_write(new_records, replace_all=False, requirements=None):
 
 def cmd_install(args):
     roots = remote_dependencies(project_dependencies())
+    if getattr(args, "offline", False):
+        return verify_offline(roots, args)
     existing = read_lock()
     locked = {item["name"]: item for item in existing.get("packages", [])}
     graph = resolve_graph(roots, locked=locked)
@@ -633,6 +701,8 @@ def build_dependencies(records, approved=False):
 def cmd_sync(args):
     """Fast runtime sync: install only when declared dependencies or cached sources changed."""
     roots = remote_dependencies(project_dependencies())
+    if getattr(args, "offline", False):
+        return verify_offline(roots, args)
     if not roots:
         if Path(LOCK).is_file() and read_lock().get("packages"):
             lock_write([], replace_all=True, requirements={})
@@ -671,6 +741,44 @@ def cmd_remove(args):
     if p.exists():
         d=json.loads(p.read_text()); d["packages"]=[x for x in d.get("packages",[]) if x["name"]!=name]; p.write_text(json.dumps(d,indent=2)+"\n")
     print(f"removed {name}")
+
+def offline_status():
+    declarations = project_dependencies()
+    remote = remote_dependencies(declarations)
+    lock = read_lock()
+    records = lock.get("packages", [])
+    ready = packages_ready(remote) if remote else not records
+    return {
+        "project": Path.cwd().name,
+        "ready": ready,
+        "declared": dict(sorted(declarations.items())),
+        "local": sorted(set(declarations) - set(remote)),
+        "locked": records,
+    }
+
+
+def verify_offline(roots, args):
+    if getattr(args, "approve_build", False):
+        raise PjpmError("--offline cannot be combined with --approve-build")
+    state = offline_status()
+    if not state["ready"]:
+        raise PjpmError("offline cache or lock is incomplete; run pjpm sync online first")
+    print(f"offline: {len(state['locked'])} locked package(s) ready; no network or builds")
+
+
+def cmd_status(args):
+    state = offline_status()
+    if args.json:
+        print(json.dumps(state, indent=2))
+    else:
+        print(f"Project: {state['project']}")
+        print("Dependencies: " + ("ready (offline)" if state["ready"] else "sync required"))
+        for name, constraint in state["declared"].items():
+            print(f"  {name}  {constraint}" + (" (local)" if name in state["local"] else ""))
+        print(f"Locked packages: {len(state['locked'])}")
+    if args.check and not state["ready"]:
+        raise PjpmError("dependency state is not ready")
+
 
 def cmd_list(args):
     base=Path(".pjpm/packages")
@@ -868,29 +976,81 @@ def cmd_export_workspace(args):
     print(f"exported {len(bundle['files'])} Payjar source files -> {output}")
 
 
-def main():
-    ap=argparse.ArgumentParser(prog="pjpm",description="Payjar universal package manager")
-    ap.add_argument("--version",action="version",version=f"pjpm {VERSION}")
-    sub=ap.add_subparsers(dest="cmd",required=True)
-    p=sub.add_parser("init"); p.add_argument("name",nargs="?"); p.set_defaults(fn=cmd_init)
-    p=sub.add_parser("create"); p.add_argument("name"); p.set_defaults(fn=cmd_create)
-    p=sub.add_parser("add"); p.add_argument("package"); p.add_argument("--approve-build",action="store_true",help="Allow Cargo dependencies to execute build code"); p.set_defaults(fn=cmd_add)
-    p=sub.add_parser("install"); p.add_argument("--approve-build",action="store_true",help="Allow Cargo dependencies to execute build code"); p.set_defaults(fn=cmd_install)
-    p=sub.add_parser("sync"); p.add_argument("--approve-build",action="store_true",help="Allow Cargo dependencies to execute build code"); p.set_defaults(fn=cmd_sync)
-    p=sub.add_parser("update"); p.add_argument("package",nargs="?"); p.add_argument("--approve-build",action="store_true"); p.set_defaults(fn=cmd_update)
-    p=sub.add_parser("remove"); p.add_argument("package"); p.set_defaults(fn=cmd_remove)
-    p=sub.add_parser("uninstall"); p.add_argument("package"); p.set_defaults(fn=cmd_remove)
-    p=sub.add_parser("list"); p.set_defaults(fn=cmd_list)
-    p=sub.add_parser("search"); p.add_argument("query"); p.set_defaults(fn=cmd_search)
-    p=sub.add_parser("info"); p.add_argument("package"); p.set_defaults(fn=cmd_info)
-    p=sub.add_parser("build"); p.add_argument("--approve-build",action="store_true"); p.set_defaults(fn=cmd_build)
-    p=sub.add_parser("run"); p.add_argument("args",nargs=argparse.REMAINDER); p.set_defaults(fn=cmd_run)
-    p=sub.add_parser("doctor"); p.set_defaults(fn=cmd_doctor)
-    p=sub.add_parser("pack"); p.set_defaults(fn=cmd_pack)
-    p=sub.add_parser("export-workspace", help="Export installed Payjar sources as an offline IDE/SDK workspace"); p.add_argument("entry"); p.add_argument("-o", "--output", required=True); p.set_defaults(fn=cmd_export_workspace)
-    args=ap.parse_args()
-    try: args.fn(args)
-    except (PjpmError,OSError,ValueError) as e: print(f"pjpm: error: {e}",file=sys.stderr); return 1
+def make_parser():
+    ap = argparse.ArgumentParser(
+        prog="pjpm", description="Payjar package manager — projects, dependencies and portable workspaces",
+        epilog="Use pjpm COMMAND --help for examples and options.",
+    )
+    ap.add_argument("--version", action="version", version=f"pjpm {VERSION}")
+    sub = ap.add_subparsers(dest="cmd", metavar="COMMAND")
+
+    def command(name, handler, help_text, **kwargs):
+        parser = sub.add_parser(name, help=help_text, description=help_text, **kwargs)
+        parser.set_defaults(fn=handler)
+        return parser
+
+    def project_options(parser):
+        parser.add_argument("--language", choices=PROJECT_LANGUAGES, default="payjar", help="Project language (default: payjar)")
+        parser.add_argument("--kind", choices=PROJECT_KINDS, default="executable", help="Project kind (default: executable)")
+
+    def build_option(parser):
+        parser.add_argument("--approve-build", action="store_true", help="Explicitly allow dependency build code to execute")
+
+    p = command("init", cmd_init, "Initialize a manifest in the current directory")
+    p.add_argument("name", nargs="?")
+    project_options(p)
+    p.add_argument("--scaffold", action="store_true", help="Also create a starter source file; never overwrite existing files")
+    p = command("create", cmd_create, "Create a new project directory with a starter source file")
+    p.add_argument("name")
+    project_options(p)
+    p = command("add", cmd_add, "Add and install a dependency (NAME[@CONSTRAINT])")
+    p.add_argument("package")
+    build_option(p)
+    for name, handler, help_text in [
+        ("install", cmd_install, "Resolve and install project dependencies"),
+        ("sync", cmd_sync, "Synchronize dependencies only when required"),
+    ]:
+        p = command(name, handler, help_text)
+        p.add_argument("--offline", action="store_true", help="Check the existing lock and cache without network, writes or builds")
+        build_option(p)
+    p = command("update", cmd_update, "Select newer compatible dependencies")
+    p.add_argument("package", nargs="?")
+    build_option(p)
+    p = command("remove", cmd_remove, "Remove a declared dependency", aliases=["uninstall"])
+    p.add_argument("package")
+    command("list", cmd_list, "List installed package versions")
+    p = command("status", cmd_status, "Inspect declarations, lock and cache without network")
+    p.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    p.add_argument("--check", action="store_true", help="Exit nonzero if dependencies require synchronization")
+    p = command("search", cmd_search, "Search registry packages and versions")
+    p.add_argument("query")
+    p = command("info", cmd_info, "Show details for a registry package release")
+    p.add_argument("package")
+    p = command("build", cmd_build, "Build the current project with explicit approval")
+    build_option(p)
+    p = command("run", cmd_run, "Run the declared project entry")
+    p.add_argument("args", nargs=argparse.REMAINDER)
+    command("doctor", cmd_doctor, "Check available language toolchains")
+    command("pack", cmd_pack, "Create a source archive and print its checksum")
+    p = command("export-workspace", cmd_export_workspace, "Export installed Payjar sources as an offline IDE/SDK workspace")
+    p.add_argument("entry")
+    p.add_argument("-o", "--output", required=True)
+    return ap
+
+
+def main(argv=None):
+    ap = make_parser()
+    args = ap.parse_args(argv)
+    if not hasattr(args, "fn"):
+        ap.print_help()
+        return 0
+    try:
+        args.fn(args)
+    except (PjpmError, OSError, ValueError) as error:
+        print(f"pjpm: error: {error}", file=sys.stderr)
+        return 1
     return 0
 
-if __name__=="__main__": raise SystemExit(main())
+
+if __name__ == "__main__":
+    raise SystemExit(main())

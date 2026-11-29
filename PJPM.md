@@ -118,3 +118,9 @@ Supported constraints include exact versions, `^`, `~`, `>=`, `<=`, `>`, `<`, `!
 - Publishing automation, signed provenance, a package-level artifact registry, a cross-language ABI, and WASI/native execution bridges are not implemented yet. Authoring packages in different languages does not imply transparent imports between those languages.
 
 Run the unit tests with `python -m unittest discover -s tests -v`.
+
+## Project workflow (0.4 development)
+
+`pjpm create demo` creates a Payjar executable project containing `pjpackage.toml` and `main.pj`. `pjpm create Demo --kind library` creates a Payjar library with `init.pj`; library names must be Payjar identifiers. Use `--language python` or `--language javascript` for foreign-language starter projects. `pjpm init [name]` initializes a manifest in an existing directory and leaves source files alone unless `--scaffold` is specified. Existing project directories, manifests and source files are never silently overwritten. New projects default to Payjar rather than Python; existing manifests are unchanged.
+
+`pjpm status [--json] [--check]` checks declared, local and locked dependencies without network or writes. `pjpm install --offline` and `pjpm sync --offline` verify the existing cache and lock without attempting installation or build scripts; they fail if synchronization is needed. Offline mode does not restore missing archives. No dependency build is permitted in offline mode. The bare command now shows help, and each subcommand has a description. Existing commands and the uninstall alias remain available.

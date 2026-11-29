@@ -417,5 +417,68 @@ class PortableWorkspaceTests(unittest.TestCase):
             pjpm.export_workspace("src/main.pj")
 
 
+
+class ProjectWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+
+    def test_create_payjar_project(self):
+        self.assertEqual(pjpm.main(["create", "demo"]), 0)
+        manifest = pjpm.load_manifest(Path("demo"))
+        self.assertEqual(manifest["language"], "payjar")
+        self.assertEqual(manifest["kind"], "executable")
+        self.assertEqual(manifest["runtime"]["entry"], "main.pj")
+        self.assertIn("public class main(@self)", Path("demo/main.pj").read_text())
+        self.assertEqual(pjpm.main(["create", "demo"]), 1)
+
+    def test_language_templates_and_library(self):
+        self.assertEqual(pjpm.main(["create", "Demo", "--kind", "library"]), 0)
+        self.assertIn("package Demo;", Path("Demo/init.pj").read_text())
+        self.assertEqual(pjpm.main(["create", "py-demo", "--language", "python"]), 0)
+        self.assertTrue(Path("py-demo/src/main.py").is_file())
+        self.assertEqual(pjpm.main(["create", "js-demo", "--language", "javascript"]), 0)
+        self.assertTrue(Path("js-demo/src/main.mjs").is_file())
+        self.assertEqual(pjpm.main(["create", "bad-name", "--kind", "library"]), 1)
+        self.assertFalse(Path("bad-name").exists())
+
+    def test_init_preserves_source_and_legacy_manifest(self):
+        Path("main.pj").write_text("existing source")
+        self.assertEqual(pjpm.main(["init", "demo", "--scaffold"]), 1)
+        self.assertFalse(Path("pjpackage.toml").exists())
+        self.assertEqual(pjpm.main(["init", "demo"]), 0)
+        self.assertEqual(Path("main.pj").read_text(), "existing source")
+        self.assertEqual(pjpm.main(["init", "demo"]), 1)
+        Path("pjpackage.toml").unlink()
+        Path("package.toml").write_text('language="payjar"')
+        self.assertEqual(pjpm.main(["init", "demo"]), 1)
+
+    def test_status_and_offline_are_nonmutating(self):
+        Path("config.toml").write_text('[dependencies]\nDemo="1.0.0"\n')
+        with patch.object(pjpm, "http", side_effect=AssertionError("network")), patch.object(pjpm, "run_vector", side_effect=AssertionError("build")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(pjpm.main(["status", "--json"]), 0)
+            self.assertFalse(json.loads(out.getvalue())["ready"])
+            self.assertEqual(pjpm.main(["status", "--check"]), 1)
+            self.assertEqual(pjpm.main(["install", "--offline"]), 1)
+            self.assertFalse(Path(".pjpm").exists())
+            self.assertFalse(Path("pjpm.lock").exists())
+            Path("Demo").mkdir()
+            Path("Demo/init.pj").write_text("package Demo;")
+            self.assertEqual(pjpm.main(["sync", "--offline"]), 0)
+            self.assertEqual(pjpm.main(["sync", "--offline", "--approve-build"]), 1)
+
+    def test_help_without_command_and_alias(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(pjpm.main([]), 0)
+        self.assertIn("status", out.getvalue())
+        self.assertEqual(pjpm.make_parser().parse_args(["uninstall", "demo"]).fn, pjpm.cmd_remove)
+
+
 if __name__ == "__main__":
     unittest.main()
