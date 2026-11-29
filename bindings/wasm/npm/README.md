@@ -25,3 +25,7 @@ packaged browser assets over HTTP. Requires modern WebAssembly exception
 handling. Input is buffered; omitted input denies guest terminal reads.
 Execution is synchronous, does not have resource limits, and is for trusted
 source only. Use a separate worker for UI responsiveness.
+
+## Host callbacks
+
+`engine.runWithHost('println(hostCall("Demo", "double", [21]));', { Demo: { double: n => n * 2 } }, { statements: true })` exposes only the supplied synchronous functions for that run. Callbacks return JSON data, not promises. JavaScript Number cannot preserve all 64-bit integers; unsafe integer arguments or results are rejected, rather than silently rounded. Host callbacks have host privileges and must be trusted. They cannot re-enter or dispose of the active wrapped engine.

@@ -16,6 +16,17 @@ static pj_result *run(pj_engine *engine, const char *source, int32_t kind, const
     return result;
 }
 
+static int32_t host_callback(void *context, const uint8_t *request, size_t request_len, pj_bytes *response) {
+    int *calls = context;
+    ++*calls;
+    const char *expected = "{\"args\":[21],\"function\":\"double\",\"package\":\"Demo\"}";
+    assert(request_len == strlen(expected) && memcmp(request, expected, request_len) == 0);
+    static const uint8_t answer[] = "42";
+    response->data = answer;
+    response->len = sizeof(answer) - 1;
+    return 0;
+}
+
 int main(void) {
     assert(pj_abi_version() == 1);
     assert(pj_version().len > 0);
@@ -61,6 +72,16 @@ int main(void) {
                                  (const uint8_t *)bad_json, strlen(bad_json));
     assert(pj_result_kind(workspace) == PJ_INVALID_ARGUMENT);
     pj_result_free(workspace);
+    int calls = 0;
+    const char *allow = "{\"Demo\":[\"double\"]}";
+    const char *host_code = "println(hostCall(\"Demo\", \"double\", [21]));";
+    pj_result *host_result = pj_run_with_host(a, (const uint8_t *)host_code, strlen(host_code), 1,
+                                             (const uint8_t *)allow, strlen(allow), host_callback, &calls);
+    assert(host_result != NULL && pj_result_kind(host_result) == PJ_OK);
+    assert(calls == 1 && equals(pj_result_stdout(host_result), "42\n"));
+    pj_result_free(host_result);
+    pj_result_free(run(a, host_code, PJ_UNSUPPORTED, ""));
+    assert(calls == 1);
     pj_engine_free(a);
     pj_engine_free(b);
     pj_engine_free(NULL);

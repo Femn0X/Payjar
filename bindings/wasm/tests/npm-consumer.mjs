@@ -11,6 +11,12 @@ try {
     error => error instanceof PayjarError && error.kind === 'exit_requested'
       && error.exitCode === 7 && error.output.stdout === '42\n');
   assert.equal(a.runStatements('println(x);').stdout, '42\n');
+  const source = 'println(hostCall("Demo", "double", [21]));';
+  assert.equal(a.runWithHost(source, { Demo: { double: n => n * 2 } }, { statements: true }).stdout, '42\n');
+  assert.throws(() => a.runStatements(source), error => error.kind === 'unsupported');
+  assert.throws(() => a.runWithHost(source, { Demo: { double: () => { a.dispose(); return 1; } } }, {statements: true}),
+    error => error.kind === 'runtime');
+  assert.equal(a.runStatements('println(x);').stdout, '42\n');
   a.reset();
   assert.equal(a.runStatements('let x:Int = 1; println(x);').stdout, '1\n');
 } finally {

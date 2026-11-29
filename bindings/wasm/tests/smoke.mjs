@@ -46,6 +46,19 @@ export function smoke(PayjarEngine, exampleSource) {
       'lib/helper.pj': 'func double(n:Int) -> Int { return n*2; }',
     })), '42\n');
     fails(() => engine.runWorkspace('main.pj', JSON.stringify({'main.pj': 'import "../bad.pj"; public class main(@self) {}'})), 'unsupported');
+    const allowed = JSON.stringify({Demo:['double']});
+    const hostCode = 'println(hostCall("Demo", "double", [21]));';
+    fails(() => engine.runStatements(hostCode), 'unsupported');
+    output(engine.runWithHost(hostCode, true, allowed, request => {
+      const call = JSON.parse(request);
+      eq(call.package, 'Demo');
+      eq(call.function, 'double');
+      return JSON.stringify(call.args[0] * 2);
+    }), '42\n');
+    fails(() => engine.runStatements(hostCode), 'unsupported');
+    fails(() => engine.runWithHost('hostCall("Demo","double",[9007199254740993]);', true, allowed, () => {
+      throw new Error('unsafe integer should not reach callback');
+    }), 'runtime');
     engine.reset();
     const resetResult = engine.runStatements('println(x);');
     try {

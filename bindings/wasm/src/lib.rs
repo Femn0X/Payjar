@@ -4,7 +4,7 @@
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown", panic = "unwind")))]
 compile_error!("payjar-wasm requires wasm32-unknown-unknown and panic=unwind (see bindings/wasm/README.md)");
 
-use payjar::{Payjar, PayjarConfig, PayjarError, PayjarErrorKind};
+use payjar::{HostPackages, Payjar, PayjarConfig, PayjarError, PayjarErrorKind};
 use std::panic::AssertUnwindSafe;
 use wasm_bindgen::prelude::*;
 
@@ -57,6 +57,26 @@ fn js_error(error: PayjarError) -> JsValue {
     value
 }
 
+// JavaScript Number cannot represent every signed 64-bit integer exactly.
+fn js_safe_numbers(value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::Number(number) => {
+            const MAX_SAFE: u64 = 9_007_199_254_740_991;
+            if let Some(n) = number.as_i64() { n.unsigned_abs() <= MAX_SAFE }
+            else if let Some(n) = number.as_u64() { n <= MAX_SAFE }
+            else { number.as_f64().is_some_and(|n| n.is_finite() && (n.fract() != 0.0 || n.abs() <= MAX_SAFE as f64)) }
+        }
+        Value::Array(values) => values.iter().all(js_safe_numbers),
+        Value::Object(values) => values.values().all(js_safe_numbers),
+        _ => true,
+    }
+}
+
+fn host_setup_error(message: impl Into<String>) -> JsValue {
+    js_error(PayjarError { kind: PayjarErrorKind::Unsupported, message: message.into(), output: Default::default() })
+}
+
 /// A single persistent Payjar session, backed by the shared Rust interpreter.
 #[wasm_bindgen]
 pub struct PayjarEngine {
@@ -93,6 +113,42 @@ impl PayjarEngine {
             .map_err(|error| js_error(PayjarError { kind: PayjarErrorKind::Unsupported,
                 message: format!("Invalid workspace: {error}"), output: Default::default() }))?;
         self.engine.0.run_workspace(entry, &files).map(|result| ExecutionResult {
+            stdout: result.stdout, stderr: result.stderr,
+        }).map_err(js_error)
+    }
+
+    /// Invoke only explicitly registered synchronous JavaScript callbacks for one run.
+    #[wasm_bindgen(js_name = runWithHost)]
+    pub fn run_with_host(&mut self, source: &str, statements: bool, allowed_json: &str,
+                         callback: js_sys::Function) -> Result<ExecutionResult, JsValue> {
+        if allowed_json.len() > 1024 * 1024 { return Err(host_setup_error("host allowlist exceeds size limit")); }
+        let allowed = serde_json::from_str::<std::collections::BTreeMap<String, Vec<String>>>(allowed_json)
+            .map_err(|error| host_setup_error(error.to_string()))?;
+        if allowed.values().map(Vec::len).sum::<usize>() > 256 {
+            return Err(host_setup_error("too many host functions"));
+        }
+        let mut packages = HostPackages::default();
+        for (package, functions) in allowed {
+            for function in functions {
+                let package_name = package.clone();
+                let function_name = function.clone();
+                let callback = callback.clone();
+                packages.register(&package, &function, move |args| {
+                    let request = serde_json::json!({"package":package_name, "function":function_name, "args":args});
+                    if !js_safe_numbers(&request) { return Err("integer cannot cross JavaScript Number boundary exactly".into()); }
+                    let request = serde_json::to_string(&request).map_err(|e| e.to_string())?;
+                    if request.len() > 8 * 1024 * 1024 { return Err("host request exceeds size limit".into()); }
+                    let response = callback.call1(&JsValue::UNDEFINED, &JsValue::from_str(&request))
+                        .map_err(|_| "JavaScript callback threw an exception".to_owned())?
+                        .as_string().ok_or("host callback must return JSON text")?;
+                    if response.len() > 8 * 1024 * 1024 { return Err("host response exceeds size limit".into()); }
+                    let value: serde_json::Value = serde_json::from_str(&response).map_err(|e| e.to_string())?;
+                    if !js_safe_numbers(&value) { return Err("host response contains an unsafe JavaScript integer".into()); }
+                    Ok(value)
+                }).map_err(host_setup_error)?;
+            }
+        }
+        self.engine.0.run_with_host_packages(source, statements, packages).map(|result| ExecutionResult {
             stdout: result.stdout, stderr: result.stderr,
         }).map_err(js_error)
     }

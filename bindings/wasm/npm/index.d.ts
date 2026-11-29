@@ -19,11 +19,15 @@ export class PayjarError extends Error {
   readonly exitCode: number | null;
 }
 
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export type HostPackages = Readonly<Record<string, Readonly<Record<string, (...args: JsonValue[]) => JsonValue>>>>;
+
 export interface PayjarEngine {
   readonly version: string;
   run(source: string): ExecutionResult;
   runStatements(source: string): ExecutionResult;
   runWorkspace(entry: string, files: Readonly<Record<string, string>>): ExecutionResult;
+  runWithHost(source: string, packages: HostPackages, options?: { statements?: boolean }): ExecutionResult;
   configure(options?: EngineOptions): void;
   reset(): void;
   dispose(): void;
