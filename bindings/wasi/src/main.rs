@@ -3,17 +3,25 @@
 compile_error!("Build payjar-wasi for wasm32-wasip1 with an unwinding standard library.");
 
 use payjar::{Payjar, PayjarConfig, PayjarErrorKind};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: payjar-wasi [--debug] [--input TEXT] [--statements] (--eval SOURCE | FILE)\n       payjar-wasi --version";
+const USAGE: &str = "Usage: payjar-wasi [--debug] [--input TEXT] [--statements] (--eval SOURCE | FILE | --workspace BUNDLE)\n       payjar-wasi --version";
 
 struct Options {
     config: PayjarConfig,
     source: Source,
     statements: bool,
 }
-enum Source { Text(String), File(String) }
+enum Source { Text(String), File(String), Workspace(String) }
+
+#[derive(serde::Deserialize)]
+struct WorkspaceBundle {
+    schema: u32,
+    entry: String,
+    files: BTreeMap<String, String>,
+}
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut args = args;
@@ -25,6 +33,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--debug" => config = config.debug(true),
             "--input" => config = config.input(args.next().ok_or("--input requires text")?),
             "--statements" => statements = true,
+            "--workspace" => {
+                if source.is_some() { return Err("select only one source".into()); }
+                source = Some(Source::Workspace(args.next().ok_or("--workspace requires a bundle file")?));
+            }
             "--eval" => {
                 if source.is_some() { return Err("select only one source".into()); }
                 source = Some(Source::Text(args.next().ok_or("--eval requires source")?));
@@ -42,17 +54,42 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
             }
         }
     }
-    Ok(Options { config, statements, source: source.ok_or("missing source")? })
+    let source = source.ok_or("missing source")?;
+    if statements && matches!(&source, Source::Workspace(_)) {
+        return Err("--statements cannot be combined with --workspace".into());
+    }
+    Ok(Options { config, statements, source })
 }
 
 fn execute(options: Options) -> Result<u8, String> {
-    let source = match options.source {
-        Source::Text(text) => text,
-        Source::File(path) => std::fs::read_to_string(&path)
-            .map_err(|error| format!("{path}: {error}"))?,
-    };
     let mut engine = Payjar::with_config(options.config);
-    let result = if options.statements { engine.run_statements(&source) } else { engine.run(&source) };
+    let result = match options.source {
+        Source::Workspace(path) => {
+            // A host-selected, preopened file. No guest filesystem capability.
+            const MAX_BUNDLE: u64 = 52 * 1024 * 1024;
+            let file = std::fs::File::open(&path).map_err(|error| format!("{path}: {error}"))?;
+            let mut raw = Vec::new();
+            file.take(MAX_BUNDLE + 1).read_to_end(&mut raw).map_err(|error| error.to_string())?;
+            if raw.len() as u64 > MAX_BUNDLE { return Err("workspace bundle exceeds size limit".into()); }
+            let bundle: WorkspaceBundle = serde_json::from_slice(&raw)
+                .map_err(|error| format!("invalid workspace bundle: {error}"))?;
+            if bundle.schema != 1 { return Err("unsupported workspace schema".into()); }
+            if bundle.files.len() > 512 || bundle.files.values().any(|source| source.len() > 1024 * 1024)
+                || bundle.files.values().map(String::len).sum::<usize>() > 8 * 1024 * 1024 {
+                return Err("workspace source limits exceeded".into());
+            }
+            engine.run_workspace(&bundle.entry, &bundle.files)
+        }
+        other => {
+            let source = match other {
+                Source::Text(text) => text,
+                Source::File(path) => std::fs::read_to_string(&path)
+                    .map_err(|error| format!("{path}: {error}"))?,
+                Source::Workspace(_) => unreachable!(),
+            };
+            if options.statements { engine.run_statements(&source) } else { engine.run(&source) }
+        }
+    };
     let (output, error) = match result {
         Ok(output) => (output, None),
         Err(error) => (error.output.clone(), Some(error)),

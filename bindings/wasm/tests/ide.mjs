@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { fileURLToPath } from 'node:url';
 
@@ -7,6 +10,7 @@ const cwd = fileURLToPath(new URL('../../../react-ide/', import.meta.url));
 const url = 'http://127.0.0.1:4173';
 const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], { cwd, stdio: 'inherit' });
 let browser;
+let project;
 try {
   for (let attempt = 0; ; attempt++) {
     try { if ((await fetch(url)).ok) break; } catch {}
@@ -56,8 +60,26 @@ try {
   await workspace({'main.pj':'public class main(@self) { println(42); }'});
   await run.click();
   await terminal.getByText('42', {exact:true}).waitFor();
-  console.log('Production IDE Rust WASM workspace, input, errors, cancellation and recovery passed');
+  // Export a real installed pjpm dependency and open that bundle in Studio.
+  project = mkdtempSync(join(tmpdir(), 'payjar-ide-bundle-'));
+  mkdirSync(join(project, 'src'));
+  writeFileSync(join(project, 'src/main.pj'), 'import Demo; public class main(@self) { println(answer()); }');
+  const installed = join(project, '.pjpm/packages/Demo/1.0.0');
+  mkdirSync(installed, {recursive:true});
+  writeFileSync(join(installed, 'init.pj'), 'package Demo; func answer() -> Int { return 42; }');
+  const record = {name:'Demo', version:'1.0.0', commit:'a'.repeat(40), path:'Demo', sha256:'b'.repeat(64)};
+  writeFileSync(join(installed, '.pjpm-source.json'), JSON.stringify(record));
+  writeFileSync(join(project, 'pjpm.lock'), JSON.stringify({lock_version:1, packages:[record], project_dependencies:{Demo:'1.0.0'}}));
+  writeFileSync(join(project, 'config.toml'), '[dependencies]\nDemo="1.0.0"\n');
+  execFileSync('python3', [fileURLToPath(new URL('../../../pjpm.py', import.meta.url)), 'export-workspace', 'src/main.pj', '-o', 'bundle.json'], {cwd:project, stdio:'inherit'});
+  await page.locator('#workspace-import').setInputFiles(join(project, 'bundle.json'));
+  await page.getByText('Workspace imported', {exact:true}).waitFor();
+  await page.locator('.breadcrumbs strong').getByText('src/main.pj', {exact:true}).waitFor();
+  await run.click();
+  await terminal.getByText('42', {exact:true}).waitFor();
+  console.log('Production IDE Rust WASM workspace, input, errors, cancellation, recovery and pjpm bundle passed');
 } finally {
   if (browser) await browser.close();
   server.kill();
+  if (project) rmSync(project, {recursive:true, force:true});
 }
