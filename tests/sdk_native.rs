@@ -100,3 +100,13 @@ fn language_throw_is_catchable() {
     let output = engine.run_statements(r#"try { throw "boom"; } except (e) { println(e); } finally { println("done"); }"#).unwrap();
     assert_eq!(output.stdout, "boom\ndone\n");
 }
+
+#[test]
+fn configured_input_is_per_run_and_captured() {
+    let config = PayjarConfig::new().input("hello\n42\n");
+    let mut engine = Payjar::with_config(config);
+    let code = r#"let name:String = readln("name: "); let number:Int = readi("number: "); println(name); println(number);"#;
+    for _ in 0..2 {
+        assert_eq!(engine.run_statements(code).unwrap().stdout, "name: number: hello\n42\n");
+    }
+}

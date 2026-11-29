@@ -1,7 +1,7 @@
 //! Transitional native embedding boundary. The interpreter remains the existing
 //! lexer/parser/evaluator. Scoped capture avoids replacing process-wide stdio or
 //! panic hooks. Portable Result-based propagation is a later migration.
-use super::{collect_imports, detect_package, load_folder_package, run, tokenize, Env, Parser, BUILTIN_MODULE_NAMES};
+use super::{collect_imports, detect_package, load_builtin_package, run, tokenize, Env, Parser, BUILTIN_MODULE_NAMES};
 use std::cell::RefCell;
 use std::fmt;
 use std::path::Path;
@@ -12,12 +12,15 @@ use std::rc::Rc;
 #[derive(Clone, Debug, Default)]
 pub struct PayjarConfig {
     debug: bool,
+    input: Option<String>,
 }
 impl PayjarConfig {
     /// Returns the default configuration.
     pub fn new() -> Self { Self::default() }
     /// Includes parser diagnostics in captured stderr when enabled.
     pub fn debug(mut self, enabled: bool) -> Self { self.debug = enabled; self }
+    /// Supplies guest input for each run. None denies input; an empty string represents EOF.
+    pub fn input(mut self, input: impl Into<String>) -> Self { self.input = Some(input.into()); self }
     /// Whether debug diagnostics are enabled.
     pub fn debug_enabled(&self) -> bool { self.debug }
 }
@@ -64,6 +67,7 @@ pub(super) struct Abort {
 struct Capture {
     stage: PayjarErrorKind,
     output: ExecutionResult,
+    input: Option<std::collections::VecDeque<String>>,
 }
 thread_local! {
     static CAPTURE: RefCell<Option<Capture>> = const { RefCell::new(None) };
@@ -109,6 +113,39 @@ pub(super) fn requested_exit(code: i32) -> ! {
 pub(super) fn deny_if_embedded(operation: &str) {
     if active() { abort(PayjarErrorKind::Unsupported, format!("{operation} is unavailable in the restricted native SDK")); }
 }
+/// Read an explicitly supplied input line without touching the embedding host's stdin.
+pub(super) fn read_line(prompt: &str) -> String {
+    if active() {
+        let line = CAPTURE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            slot.as_mut().and_then(|capture| capture.input.as_mut()).map(|lines| lines.pop_front().unwrap_or_default())
+        });
+        let Some(line) = line else { abort(PayjarErrorKind::Unsupported, "terminal input has not been supplied by the host".into()); };
+        emit(false, format_args!("{prompt}"), false);
+        return line;
+    }
+    #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+    {
+        use std::io::{self, BufRead, Write};
+        print!("{prompt}");
+        io::stdout().flush().unwrap_or_else(|e| fail(format!("stdout: {e}")));
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line).unwrap_or_else(|e| fail(format!("stdin: {e}")));
+        if line.ends_with('\n') { line.pop(); }
+        if line.ends_with('\r') { line.pop(); }
+        line
+    }
+    #[cfg(not(all(feature = "native-host", not(target_family = "wasm"))))]
+    { fail("terminal input is unavailable in this build".into()) }
+}
+
+/// Return an explicit error when a platform module is absent.
+pub(super) fn unavailable(operation: &str) -> ! {
+    let message = format!("{operation} is unavailable in this runtime build");
+    if active() { abort(PayjarErrorKind::Unsupported, message); }
+    fail(message)
+}
+
 fn stage(kind: PayjarErrorKind) {
     CAPTURE.with(|slot| slot.borrow_mut().as_mut().expect("active capture").stage = kind);
 }
@@ -152,7 +189,8 @@ impl Payjar {
         }
         let root = Rc::clone(&self.env.scope);
         CAPTURE.with(|slot| *slot.borrow_mut() = Some(Capture {
-            stage: PayjarErrorKind::Lex, output: ExecutionResult::default()
+            stage: PayjarErrorKind::Lex, output: ExecutionResult::default(),
+            input: self.config.input.as_ref().map(|text| text.lines().map(str::to_owned).collect())
         }));
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let tokens = tokenize(source);
@@ -177,7 +215,9 @@ impl Payjar {
                 }
             }
             for (name, alias) in imports {
-                load_folder_package(&mut self.env, &name, alias.as_deref(), false);
+                if !load_builtin_package(&mut self.env, &name, alias.as_deref(), false) {
+                    abort(PayjarErrorKind::Unsupported, format!("Package import {name} is unavailable"));
+                }
             }
             run(&mut self.env, &program);
         }));
@@ -209,11 +249,19 @@ impl Payjar {
     /// Reads a file selected by the Rust host and executes it as a complete program.
     /// This does not grant filesystem access to Payjar code or invoke pjpm.
     pub fn run_file(&mut self, path: impl AsRef<Path>) -> Result<ExecutionResult, PayjarError> {
+        #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+        {
+            let _ = path;
+            return Err(PayjarError { kind: PayjarErrorKind::Unsupported, message: "Browser runtime has no host filesystem".into(), output: ExecutionResult::default() });
+        }
+        #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
         let path = path.as_ref();
+        #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
         let source = std::fs::read_to_string(path).map_err(|error| PayjarError {
             kind: PayjarErrorKind::Io, message: format!("{}: {error}", path.display()),
             output: ExecutionResult::default()
         })?;
-        self.run(&source)
+        #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+        { self.run(&source) }
     }
 }

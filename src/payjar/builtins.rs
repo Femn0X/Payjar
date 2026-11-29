@@ -1,11 +1,21 @@
-use std::io::{self, BufRead, Write,BufReader,Read};
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+use std::io::{self, BufRead, Write};
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
+use std::io::{BufReader, Read};
+#[cfg(all(feature = "network", not(feature = "native-host"), not(target_family = "wasm")))]
+use std::io::{BufRead, Write};
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 use std::fs;
 use std::rc::Rc;
 use std::cell::RefCell;
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 use std::net::TcpStream;
+#[cfg(all(any(feature = "native-host", feature = "network"), not(target_family = "wasm")))]
 use std::time::Duration;
+#[cfg(all(any(feature = "native-host", feature = "network"), not(target_family = "wasm")))]
 use std::process::Command;
 use super::{Value, PJObject, Env, AstNode, call_func_with_vals, Complex};
+#[cfg(all(feature = "database", not(target_family = "wasm")))]
 pub use super::sqlite3::eval_sqlite3_builtin;
 
 macro_rules! need {
@@ -171,6 +181,7 @@ pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
                 Err(e) => { super::sdk::fail(format!("json.parse error: {}", e)); }
             }
         }
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "readFile" => {
             need!(args,1);
             let path = args[0].to_string_repr();
@@ -182,6 +193,7 @@ pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
                 Err(e) => { super::sdk::fail(format!("json.readFile parse error: {}", e)); }
             }
         }
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "writeFile" => {
             if args.len() < 2 { super::sdk::fail(format!("json.writeFile takes 2 args")); }
             let path = args[0].to_string_repr();
@@ -201,6 +213,7 @@ pub fn eval_json_builtin(name: &str, args: Vec<Value>) -> Value {
 // ============================================================
 // OS
 // ============================================================
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn eval_os_builtin(name: &str, args: Vec<Value>) -> Value {
     match name {
         "getcwd"  => Value::Str(std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default()),
@@ -239,6 +252,7 @@ pub fn eval_os_builtin(name: &str, args: Vec<Value>) -> Value {
 // ============================================================
 // SYS
 // ============================================================
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn eval_sys_builtin(name: &str, args: Vec<Value>) -> Value {
     match name {
         "platform" => Value::Str(std::env::consts::OS.to_string()),
@@ -256,6 +270,7 @@ pub fn eval_sys_builtin(name: &str, args: Vec<Value>) -> Value {
 // ============================================================
 // TIME
 // ============================================================
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn eval_time_builtin(name: &str, args: Vec<Value>) -> Value {
     use std::time::{SystemTime, UNIX_EPOCH};
     match name {
@@ -345,6 +360,7 @@ pub fn eval_hash_builtin(name: &str, args: Vec<Value>) -> Value {
             let mut h = Md5::new(); h.update(args[0].to_string_repr().as_bytes());
             Value::Str(format!("{:x}", h.finalize()))
         }
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "sha256File" => {
             need!(args,1);
             let path = args[0].to_string_repr();
@@ -439,6 +455,7 @@ pub fn eval_regex_builtin(name: &str, args: Vec<Value>) -> Value {
 // ============================================================
 // RANDOM
 // ============================================================
+#[cfg(all(feature = "native-random", not(target_family = "wasm")))]
 pub fn eval_random_builtin(name: &str, args: Vec<Value>) -> Value {
     fn rng() -> u64 {
         let mut b = [0u8; 8];
@@ -472,6 +489,7 @@ pub fn eval_random_builtin(name: &str, args: Vec<Value>) -> Value {
 // ============================================================
 // GUI  — real egui windows (each call blocks until closed)
 // ============================================================
+#[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 pub fn eval_gui_builtin(name: &str, args: Vec<Value>) -> Value {
     use std::sync::{Arc, Mutex, mpsc};
 
@@ -613,7 +631,7 @@ pub fn eval_builtin_or_func(
     env: &mut Env, name: &str, args: Vec<Value>,
     self_obj: Option<Rc<RefCell<PJObject>>>,
 ) -> Value {
-    if matches!(name, "readFile" | "writeFile" | "appendFile" | "readln" | "readi" | "readf" | "randint" | "randFloat" | "choice" | "shuffle" | "seed") {
+    if matches!(name, "readFile" | "writeFile" | "appendFile" | "randint" | "randFloat" | "choice" | "shuffle" | "seed") {
         super::sdk::deny_if_embedded(name);
     }
     match name {
@@ -677,19 +695,27 @@ pub fn eval_builtin_or_func(
         "strLower"      => { need!(args,1); if let Value::Str(s)=&args[0]{Value::Str(s.to_lowercase())}else{super::sdk::fail(format!("strLower: string"));} }
         "strStartsWith" => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.starts_with(p.as_str()){1}else{0})}else{super::sdk::fail(format!("strStartsWith: strings"));} }
         "strEndsWith"   => { need!(args,2); if let(Value::Str(s),Value::Str(p))=(&args[0],&args[1]){Value::Int(if s.ends_with(p.as_str()){1}else{0})}else{super::sdk::fail(format!("strEndsWith: strings"));} }
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "readFile"      => { need!(args,1); if let Value::Str(p)=&args[0]{Value::Str(fs::read_to_string(p).unwrap_or_default())}else{super::sdk::fail(format!("readFile: string"));} }
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "writeFile"     => { need!(args,2); if let Value::Str(p)=&args[0]{ fs::write(p,args[1].to_string_repr()).unwrap_or_else(|_|{super::sdk::fail(format!("writeFile: failed"));}); Value::Null }else{super::sdk::fail(format!("writeFile: string"));} }
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "appendFile"    => { need!(args,2); if let Value::Str(p)=&args[0]{ use std::io::Write as _; let mut f=std::fs::OpenOptions::new().append(true).create(true).open(p).unwrap_or_else(|_|{super::sdk::fail(format!("appendFile: failed"));}); f.write_all(args[1].to_string_repr().as_bytes()).ok(); Value::Null }else{super::sdk::fail(format!("appendFile: string"));} }
         "exit"          => { super::sdk::requested_exit(if !args.is_empty(){args[0].as_int() as i32}else{0}); }
         "listLen"       => { need!(args,1); match &args[0]{ Value::List(l)=>Value::Int(l.borrow().len() as i64), _=>Value::Int(0) } }
         "typeOf"        => { need!(args,1); Value::Str(match &args[0]{ Value::Int(_)=>"int", Value::Float(_)=>"float", Value::Str(_)=>"str", Value::Null=>"null", Value::Object(_)=>"object", Value::List(_)=>"list", Value::Comp(_)=>"complex", Value::Map(_)=>"map", Value::Task(_)=>"task", Value::Enum(_,_)=>"enum" }.to_string()) }
-        "readi"         => { need!(args,1); pj_print!("{}",args[0].to_string_repr()); io::stdout().flush().ok(); let mut l=String::new(); io::stdin().lock().read_line(&mut l).ok(); Value::Int(l.trim().parse().unwrap_or(0)) }
-        "readf"         => { need!(args,1); pj_print!("{}",args[0].to_string_repr()); io::stdout().flush().ok(); let mut l=String::new(); io::stdin().lock().read_line(&mut l).ok(); Value::Float(l.trim().parse().unwrap_or(0.0)) }
-        "readln"        => { let p=if args.len()==1{args[0].to_string_repr()}else{String::new()}; pj_print!("{}",p); io::stdout().flush().ok(); let mut l=String::new(); io::stdin().lock().read_line(&mut l).ok(); if l.ends_with('\n'){l.pop();} if l.ends_with('\r'){l.pop();} Value::Str(l) }
+        "readi" => { need!(args,1); Value::Int(super::sdk::read_line(&args[0].to_string_repr()).trim().parse().unwrap_or(0)) }
+        "readf" => { need!(args,1); Value::Float(super::sdk::read_line(&args[0].to_string_repr()).trim().parse().unwrap_or(0.0)) }
+        "readln" => { let prompt = if args.len()==1 { args[0].to_string_repr() } else { String::new() }; Value::Str(super::sdk::read_line(&prompt)) }
         "range"         => { let(start,end,step)=match args.len(){1=>(0,args[0].as_int(),1),2=>(args[0].as_int(),args[1].as_int(),1),3=>(args[0].as_int(),args[1].as_int(),args[2].as_int()),_=>{super::sdk::fail(format!("range() 1-3 args"));}}; if step==0{super::sdk::fail(format!("range: step!=0"));} let mut items=Vec::new();let mut i=start; while if step>0{i<end}else{i>end}{items.push(Value::Int(i)); let Some(next) = i.checked_add(step) else { break; }; i = next;} Value::List(Rc::new(RefCell::new(items))) }
         _ => {
             if matches!(name,"abs"|"sqrt"|"cbrt"|"floor"|"ceil"|"round"|"sum"|"min"|"max"|"ln"|"log"|"log2"|"log10"|"sin"|"cos"|"tan"|"asin"|"acos"|"atan"|"atan2"|"sinh"|"cosh"|"tanh"|"exp"|"hypot"|"sign"|"clamp"|"lerp"|"isNan"|"isInf"|"toRad"|"toDeg"|"trunc"|"fract"|"gcd"|"lcm"){ return eval_math_builtin(name, args); }
-            if matches!(name,"randint"|"randFloat"|"choice"|"shuffle"|"seed"){ return eval_random_builtin(name, args); }
+            if matches!(name,"randint"|"randFloat"|"choice"|"shuffle"|"seed") {
+                #[cfg(all(feature = "native-random", not(target_family = "wasm")))]
+                { return eval_random_builtin(name, args); }
+                #[cfg(not(all(feature = "native-random", not(target_family = "wasm"))))]
+                { super::sdk::unavailable(name); }
+            }
             let func = env.funcs.get(name).cloned();
             if let Some(f) = func {
                 if f.is_async() { return super::make_pending_task(f, args, None); }
@@ -711,6 +737,7 @@ pub fn eval_builtin_or_func(
 // ============================================================
 // NET — HTTP + raw TCP networking
 // ============================================================
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
     match name {
         // ── HTTP (blocking, stdlib only — no extra dep) ─────────────────────
@@ -809,6 +836,7 @@ pub fn eval_net_builtin(name: &str, args: Vec<Value>) -> Value {
 }
 // ── Helpers (HTTP/1.1 via TcpStream + TLS via system process fallback) ──────
 
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 fn parse_url_parts(url: &str) -> Vec<String> {
     let (scheme, rest) = if let Some(s) = url.strip_prefix("https://") { ("https".to_string(), s) }
                           else if let Some(s) = url.strip_prefix("http://") { ("http".to_string(), s) }
@@ -828,22 +856,26 @@ fn parse_url_parts(url: &str) -> Vec<String> {
     vec![scheme, host, port, path.to_string(), query.to_string()]
 }
 
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 fn get_req(url: &str) -> Result<String, String> {
     let (body, _) = raw_http(url, "GET", None, None)?;
     Ok(body)
 }
 
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 fn get_status(url: &str) -> Result<i64, String> {
     let (_, status) = raw_http(url, "GET", None, None)?;
     Ok(status)
 }
 
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 fn post_req(url: &str, body: &str, content_type: &str) -> Result<String, String> {
     let (resp, _) = raw_http(url, "POST", Some(body), Some(content_type))?;
     Ok(resp)
 }
 
 /// Fallback helper to execute secure HTTPS requests via platform-native utilities (`curl` or `powershell`).
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 fn https_fallback(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Result<(String, i64), String> {
     validate_url(url)?;
     if cfg!(target_os = "windows") {
@@ -896,6 +928,7 @@ fn https_fallback(url: &str, method: &str, body: Option<&str>, ct: Option<&str>)
 /// Reject anything that is not a plain http(s) URL. Blocks other schemes,
 /// quote characters (shell/PowerShell injection) and control characters
 /// (CRLF header injection in the raw TCP path).
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 fn validate_url(url: &str) -> Result<(), String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// URLs are allowed".into());
@@ -906,6 +939,7 @@ fn validate_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(all(feature = "network", not(target_family = "wasm")))]
 fn raw_http(url: &str, method: &str, body: Option<&str>, ct: Option<&str>) -> Result<(String, i64), String> {
     validate_url(url)?;
     let parts = parse_url_parts(url);
@@ -989,16 +1023,37 @@ pub fn eval_builtin_module_method(
         "math"               => Some(eval_math_builtin(name, args)),
         "cmath"              => Some(eval_cmath_builtin(name, args)),
         "json"               => Some(eval_json_builtin(name, args)),
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "os"                 => Some(eval_os_builtin(name, args)),
+        #[cfg(not(all(feature = "native-host", not(target_family = "wasm"))))]
+        "os" => super::sdk::unavailable(module),
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "system"             => Some(eval_sys_builtin(name, args)),
+        #[cfg(not(all(feature = "native-host", not(target_family = "wasm"))))]
+        "system" => super::sdk::unavailable(module),
+        #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "time"               => Some(eval_time_builtin(name, args)),
+        #[cfg(not(all(feature = "native-host", not(target_family = "wasm"))))]
+        "time" => super::sdk::unavailable(module),
         "base64"             => Some(eval_base64_builtin(name, args)),
         "hash"               => Some(eval_hash_builtin(name, args)),
+        #[cfg(all(feature = "native-random", not(target_family = "wasm")))]
         "random"             => Some(eval_random_builtin(name, args)),
+        #[cfg(not(all(feature = "native-random", not(target_family = "wasm"))))]
+        "random" => super::sdk::unavailable(module),
         "regex"              => Some(eval_regex_builtin(name, args)),
+        #[cfg(all(feature = "desktop", not(target_family = "wasm")))]
         "gui"                => Some(eval_gui_builtin(name, args)),
+        #[cfg(not(all(feature = "desktop", not(target_family = "wasm"))))]
+        "gui" => super::sdk::unavailable(module),
+        #[cfg(all(feature = "database", not(target_family = "wasm")))]
         "sqlite3" | "sqllite3"=> Some(eval_sqlite3_builtin(name, args)),
+        #[cfg(not(all(feature = "database", not(target_family = "wasm"))))]
+        "sqlite3" | "sqllite3" => super::sdk::unavailable(module),
+        #[cfg(all(feature = "network", not(target_family = "wasm")))]
         "net"                => Some(eval_net_builtin(name, args)),
+        #[cfg(not(all(feature = "network", not(target_family = "wasm"))))]
+        "net" => super::sdk::unavailable(module),
         "toml"               => Some(eval_toml_builtin(name,args)),
         "yaml"|"yml"         => Some(eval_yaml_builtin(name,args)),
         _ => None,
@@ -1009,6 +1064,7 @@ pub fn eval_builtin_module_method(
 #[cfg(test)]
 mod boundary_tests {
     use super::*;
+    #[cfg(all(feature = "native-random", not(target_family = "wasm")))]
     #[test]
     fn random_signed_range_boundaries() {
         for (lo, hi) in [(i64::MIN, i64::MAX), (i64::MIN, i64::MIN), (i64::MAX, i64::MAX), (-10, 10)] {
@@ -1018,6 +1074,7 @@ mod boundary_tests {
             }
         }
     }
+    #[cfg(all(feature = "network", not(target_family = "wasm")))]
     #[test]
     fn malformed_percent_escape_does_not_assume_utf8() {
         let v = eval_net_builtin("urlDecode", vec![Value::Str("%€".into())]);

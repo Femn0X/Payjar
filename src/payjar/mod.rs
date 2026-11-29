@@ -18,12 +18,15 @@ pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod builtins;
+#[cfg(all(feature = "database", not(target_family = "wasm")))]
 pub mod sqlite3;
+#[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 pub mod gui_channel;
 pub mod jit;
 pub mod asm;
 pub mod asm_vm;
 pub mod asm_native;
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 mod package_manager;
 
 // Re-export everything callers need
@@ -34,9 +37,10 @@ pub use parser::Parser;
 use std::cell::RefCell;
 // Faster non-cryptographic hashing for interpreter symbol tables.
 use rustc_hash::FxHashMap as HashMap;
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 use std::fs;
 use std::path::PathBuf;
-use std::io::{self, BufRead, Write};
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 use std::process;
 use std::rc::Rc;
 // ============================================================
@@ -506,7 +510,10 @@ pub struct Env {
 impl Env {
     pub fn new() -> Self {
         let mut env = Env {
+            #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
             package_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            #[cfg(not(all(feature = "native-host", not(target_family = "wasm"))))]
+            package_root: PathBuf::from("."),
             funcs: HashMap::default(),
             classes: HashMap::default(),
             enums: HashMap::default(),
@@ -998,35 +1005,18 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
         }
 
         NodeType::Readln => {
-            sdk::deny_if_embedded("terminal input");
             let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            pj_print!("{}", prompt.to_string_repr());
-            io::stdout().flush().ok();
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line).ok();
-            if line.ends_with('\n') { line.pop(); }
-            if line.ends_with('\r') { line.pop(); }
-            Value::Str(line)
+            Value::Str(sdk::read_line(&prompt.to_string_repr()))
         }
 
         NodeType::Readi => {
-            sdk::deny_if_embedded("terminal input");
             let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            pj_print!("{}", prompt.to_string_repr());
-            io::stdout().flush().ok();
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line).ok();
-            Value::Int(line.trim().parse().unwrap_or(0))
+            Value::Int(sdk::read_line(&prompt.to_string_repr()).trim().parse().unwrap_or(0))
         }
 
         NodeType::Readf => {
-            sdk::deny_if_embedded("terminal input");
             let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            pj_print!("{}", prompt.to_string_repr());
-            io::stdout().flush().ok();
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line).ok();
-            Value::Float(line.trim().parse().unwrap_or(0.0))
+            Value::Float(sdk::read_line(&prompt.to_string_repr()).trim().parse().unwrap_or(0.0))
         }
 
         NodeType::Index => {
@@ -1438,6 +1428,7 @@ fn run(env: &mut Env, program: &AstNode) {
 /// like before `try`/`except` existed (see `interpret_file`), while the
 /// interactive CLI can print the error and simply keep prompting instead of
 /// dying on the first mistyped line (see `interpret_repl`).
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 fn run_catching(env: &mut Env, program: &AstNode) -> Result<(), String> {
     let saved_scope = Rc::clone(&env.scope);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(env, program)));
@@ -1500,6 +1491,7 @@ fn collect_imports(tokens: &[Token]) -> Vec<(String, Option<String>)> {
     imports
 }
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
@@ -1535,7 +1527,7 @@ fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
     }
 }
 
-fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) {
+fn load_builtin_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) -> bool {
     if BUILTIN_MODULE_NAMES.contains(&pkg_name) {
         if let Some(alias_name) = alias {
             let obj_val = Scope::get(&env.scope, pkg_name);
@@ -1546,8 +1538,15 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
         } else if debug {
             pj_println!("[import] Builtin module '{}' loaded flat", pkg_name);
         }
-        return;
+        return true;
     }
+
+    false
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) {
+    if load_builtin_package(env, pkg_name, alias, debug) { return; }
 
     // Package names must be plain identifiers: no path traversal.
     if pkg_name.is_empty() || !pkg_name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
@@ -1612,6 +1611,7 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
 // PUBLIC API
 // ============================================================
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn interpret_file(path: &str, debug: bool) {
     let src = fs::read_to_string(path).unwrap_or_else(|_| {
         pj_eprintln!("Error: Cannot open file '{}'", path); process::exit(1);
@@ -1644,6 +1644,7 @@ pub fn interpret_file(path: &str, debug: bool) {
     }
 }
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn interpret(code: &str, debug: bool) {
     let tokens = tokenize(code);
     if let Some(pkg) = detect_package(&tokens) {
@@ -1677,6 +1678,7 @@ pub fn interpret(code: &str, debug: bool) {
 /// are still there for the next one. This is what makes the interactive
 /// CLI able to "save" variables between lines: the caller keeps one `Env`
 /// alive for the whole session and passes it to every line/block typed in.
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn interpret_repl(env: &mut Env, code: &str, debug: bool) {
     let tokens = tokenize(code);
     if let Some(pkg) = detect_package(&tokens) {
@@ -1709,6 +1711,7 @@ pub fn interpret_repl(env: &mut Env, code: &str, debug: bool) {
     }
 }
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn autorun(debug: bool, skip: &str) {
     let skips: Vec<&str> = skip.trim_matches(|c| c == '[' || c == ']').split(',').collect();
     let entries = fs::read_dir(".").unwrap_or_else(|_| {

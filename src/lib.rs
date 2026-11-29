@@ -1,4 +1,4 @@
-//! Payjar's native language runtime and initial embedding API.
+//! Payjar's shared language runtime and initial embedding API.
 //!
 //! The low-level legacy module is exposed to keep the CLI on the same implementation.
 //! Use [Payjar] for restricted embedded execution. Neither API is a sandbox for
