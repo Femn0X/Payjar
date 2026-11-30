@@ -5,7 +5,9 @@ This example declares `Geometry@1.0.1` in `config.toml` and imports its Payjar `
 From the Payjar checkout (after merging the runtime PR and the [Geometry 1.0.1 release](https://github.com/Femn0X/Payjar-Packages/pull/3)):
 
 ```sh
-cargo run -- examples/config-packages/main.pj
+cargo build --release
+cd examples/config-packages
+../../target/release/Payjar run
 ```
 
 The runtime will invoke `pjpm sync` in this project's directory, download the dependency once, and record its resolved source in `examples/config-packages/pjpm.lock`. Later runs reuse installed dependencies if the lock and cache match.

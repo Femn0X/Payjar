@@ -131,11 +131,46 @@ The binary will be placed at `target/release/Payjar`.
 
 ## Running Programs
 
-Run a `.pj` file directly:
+Payjar now runs configured projects rather than arbitrary filenames. The native
+executable is currently built as `Payjar` (use that name or install it as `PJC`).
+Create a new project with Python 3.11+ available:
 
 ```bash
-./target/release/Payjar examples/hello.pj
+./target/release/Payjar new demo
+cd demo
+../target/release/Payjar run
 ```
+
+A single `config.toml` declares package identity, binary/library targets and
+dependencies. For example:
+
+```toml
+[package]
+name = "demo"
+version = "0.1.0"
+default-run = "app"
+
+[[bin]]
+name = "app"
+path = "main.pj"
+
+[dependencies]
+# Geometry = "1.0.1"
+# MyLibrary = { path = "../MyLibrary" }
+
+[build]
+backend = "interpreter"
+
+[profile.dev]
+debug = false
+```
+
+Use `PJC run --bin app` to select a named binary, `PJC check` to parse configured
+targets, and `PJC cli` to use the standalone REPL. `PJC run` synchronizes declared
+registry dependencies automatically using the bundled PJPM client (Python
+3.11+ required for dependency synchronization). Native compilation through
+`PJC build` creates portable workspace source bundles rather than machine code; the interpreter remains the supported backend.
+See [PJPM.md](PJPM.md) for dependency and compatibility details.
 
 ## Examples
 
@@ -145,7 +180,7 @@ The `examples/` directory contains sample programs:
 - `advanced.pj` – showcases classes, loops, I/O, and other language constructs.
 - `examples/pack/` – a package example.
 
-Feel free to modify or add your own `.pj` files and run them with `Payjar`.
+To run an example, declare it as a binary target in a project `config.toml` (the repository root config defines the example targets).
 
 ---
 

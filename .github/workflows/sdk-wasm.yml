@@ -1,7 +1,7 @@
 name: Experimental browser WASM SDK
 on:
   pull_request:
-    branches: [main]
+    branches: [main, sdk/native-runtime-foundation]
   push:
     branches: [main]
   workflow_dispatch: {}

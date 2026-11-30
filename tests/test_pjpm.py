@@ -372,6 +372,14 @@ class PortableWorkspaceTests(unittest.TestCase):
         Path("config.toml").write_text('[dependencies]\nDemo="1.0.0"\n', encoding="utf-8")
         return folder
 
+    def test_missing_payjar_entry_invalidates_cache(self):
+        folder = self.install()
+        self.assertTrue(pjpm.packages_ready({"Demo": "1.0.0"}))
+        (folder / "init.pj").unlink()
+        self.assertFalse(pjpm.packages_ready({"Demo": "1.0.0"}))
+        with self.assertRaisesRegex(pjpm.PjpmError, "offline cache"):
+            pjpm.verify_offline({"Demo": "1.0.0"}, argparse.Namespace())
+
     def test_locked_export_is_offline_and_deterministic(self):
         self.install()
         Path("secret.txt").write_text("not source")
@@ -415,6 +423,182 @@ class PortableWorkspaceTests(unittest.TestCase):
         Path("src/linked.pj").symlink_to("main.pj")
         with self.assertRaisesRegex(pjpm.PjpmError, "not a regular"):
             pjpm.export_workspace("src/main.pj")
+
+
+
+class ProjectWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+
+    def test_create_payjar_project(self):
+        self.assertEqual(pjpm.main(["create", "demo"]), 0)
+        manifest = pjpm.load_manifest(Path("demo"))
+        self.assertEqual(manifest["language"], "payjar")
+        self.assertEqual(manifest["kind"], "executable")
+        self.assertEqual(manifest["runtime"]["entry"], "main.pj")
+        self.assertIn("public class main(@self)", Path("demo/main.pj").read_text())
+        self.assertEqual(pjpm.main(["create", "demo"]), 1)
+
+    def test_language_templates_and_library(self):
+        self.assertEqual(pjpm.main(["create", "Demo", "--kind", "library"]), 0)
+        self.assertIn("package Demo;", Path("Demo/init.pj").read_text())
+        self.assertEqual(pjpm.main(["create", "py-demo", "--language", "python"]), 0)
+        self.assertTrue(Path("py-demo/src/main.py").is_file())
+        self.assertEqual(pjpm.main(["create", "js-demo", "--language", "javascript"]), 0)
+        self.assertTrue(Path("js-demo/src/main.mjs").is_file())
+        self.assertEqual(pjpm.main(["create", "bad-name", "--kind", "library"]), 1)
+        self.assertFalse(Path("bad-name").exists())
+
+    def test_init_preserves_source_and_legacy_manifest(self):
+        Path("main.pj").write_text("existing source")
+        self.assertEqual(pjpm.main(["init", "demo", "--scaffold"]), 1)
+        self.assertFalse(Path("config.toml").exists())
+        self.assertEqual(pjpm.main(["init", "demo"]), 0)
+        self.assertEqual(Path("main.pj").read_text(), "existing source")
+        self.assertEqual(pjpm.main(["init", "demo"]), 1)
+        Path("config.toml").unlink()
+        Path("package.toml").write_text('language="payjar"')
+        self.assertEqual(pjpm.main(["init", "demo"]), 1)
+
+    def test_status_and_offline_are_nonmutating(self):
+        Path("config.toml").write_text('[dependencies]\nDemo="1.0.0"\n')
+        with patch.object(pjpm, "http", side_effect=AssertionError("network")), patch.object(pjpm, "run_vector", side_effect=AssertionError("build")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(pjpm.main(["status", "--json"]), 0)
+            self.assertFalse(json.loads(out.getvalue())["ready"])
+            self.assertEqual(pjpm.main(["status", "--check"]), 1)
+            self.assertEqual(pjpm.main(["install", "--offline"]), 1)
+            self.assertFalse(Path(".pjpm").exists())
+            self.assertFalse(Path("pjpm.lock").exists())
+            Path("Demo").mkdir()
+            Path("Demo/init.pj").write_text("package Demo;")
+            self.assertEqual(pjpm.main(["sync", "--offline"]), 0)
+            self.assertEqual(pjpm.main(["sync", "--offline", "--approve-build"]), 1)
+
+    def test_help_without_command_and_alias(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(pjpm.main([]), 0)
+        self.assertIn("status", out.getvalue())
+        self.assertEqual(pjpm.make_parser().parse_args(["uninstall", "demo"]).fn, pjpm.cmd_remove)
+
+
+
+class DependencyLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+        Path("pjpackage.toml").write_text('[package]\nschema=2\nname="demo"\nversion="1.0.0"\nlanguage="payjar"\n[dependencies]\nalpha="1.0.0"\n[runtime]\nalpha="preserve this"\n')
+        self.alpha = release("alpha", "1.0.0", commit="a"*40)
+        self.beta = release("beta", "1.0.0", {"alpha":"1.0.0"}, commit="b"*40)
+        self.record = {"name":"alpha","version":"1.0.0","commit":"a"*40,
+                       "path":"alpha","sha256":"c"*64,"registry":pjpm.REGISTRY}
+        pjpm.lock_write([self.record], replace_all=True, requirements={"alpha":"1.0.0"})
+
+    def test_scoped_edit_preserves_unrelated_key(self):
+        text = Path("pjpackage.toml").read_text()
+        changed = pjpm.edit_dependency(text, "alpha", None)
+        import tomllib
+        self.assertEqual(tomllib.loads(changed)["runtime"]["alpha"], "preserve this")
+        self.assertEqual(tomllib.loads(changed)["dependencies"], {})
+        changed = pjpm.edit_dependency(changed, "new.name", "^1.0.0")
+        self.assertEqual(tomllib.loads(changed)["dependencies"], {"new.name":"^1.0.0"})
+
+    def test_add_and_remove_preserve_transitive_pin_and_cache(self):
+        def fake_install(meta, expected_sha256=None):
+            if meta["name"] == "alpha":
+                self.assertEqual(expected_sha256, "c"*64)
+                return self.record
+            return {"name":"beta","version":"1.0.0","commit":"b"*40,
+                    "path":"beta","sha256":"d"*64,"registry":pjpm.REGISTRY}
+        cache = Path(".pjpm/packages/alpha/1.0.0")
+        cache.mkdir(parents=True)
+        (cache / "init.pj").write_text("package alpha;")
+        with patch.object(pjpm, "registry_candidates", side_effect=lambda n: [self.alpha if n=="alpha" else self.beta]), \
+             patch.object(pjpm, "read_registry_manifest", side_effect=lambda n, ref, path: self.alpha if n=="alpha" else self.beta), \
+             patch.object(pjpm, "install_package", side_effect=fake_install):
+            pjpm.cmd_add(argparse.Namespace(package="beta@1.0.0"))
+            pjpm.cmd_remove(argparse.Namespace(package="alpha"))
+        self.assertEqual(pjpm.load_manifest()["dependencies"], {"beta":"1.0.0"})
+        self.assertEqual(set(pjpm.locked_records()), {"alpha","beta"})
+        self.assertTrue((cache / "init.pj").is_file())
+        self.assertEqual(pjpm.read_lock()["project_dependencies"], {"beta":"1.0.0"})
+
+    def test_failed_install_keeps_metadata(self):
+        old_manifest = Path("pjpackage.toml").read_bytes()
+        old_lock = Path("pjpm.lock").read_bytes()
+        with patch.object(pjpm, "install_graph", side_effect=pjpm.PjpmError("download failed")):
+            with self.assertRaisesRegex(pjpm.PjpmError, "download failed"):
+                pjpm.cmd_add(argparse.Namespace(package="beta"))
+        self.assertEqual(Path("pjpackage.toml").read_bytes(), old_manifest)
+        self.assertEqual(Path("pjpm.lock").read_bytes(), old_lock)
+
+    def test_failed_lock_write_restores_manifest(self):
+        old_manifest = Path("pjpackage.toml").read_bytes()
+        with patch.object(pjpm, "install_graph", return_value=[]), patch.object(pjpm, "lock_write", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                pjpm.cmd_remove(argparse.Namespace(package="alpha"))
+        self.assertEqual(Path("pjpackage.toml").read_bytes(), old_manifest)
+
+
+
+class ConfigPathDependencyTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+        Path("app").mkdir()
+        Path("Lib/src").mkdir(parents=True)
+        Path("Lib/config.toml").write_text('[package]\nname="Lib"\nversion="1.0.0"\n[lib]\nname="Lib"\npath="src/lib.pj"\n[dependencies]\nHelper="2.0.0"\n')
+        Path("Lib/src/lib.pj").write_text("package Lib; func hello() -> Int { return 42; }")
+        os.chdir("app")
+        Path("config.toml").write_text('[package]\nname="app"\nversion="1.0.0"\n[dependencies]\nLib={path="../Lib",version="^1.0.0"}\n')
+
+    def test_expands_local_dependencies_without_network(self):
+        with patch.object(pjpm, "http", side_effect=AssertionError("network")):
+            roots, local = pjpm.dependency_graph_inputs(pjpm.project_dependencies())
+        self.assertEqual(roots, {"Helper":"2.0.0"})
+        self.assertEqual(local["Lib"], Path("../Lib").resolve())
+
+    def test_local_version_mismatch_and_missing_entry(self):
+        with self.assertRaisesRegex(pjpm.PjpmError, "local version"):
+            pjpm.remote_dependencies({"Lib":{"path":"../Lib","version":"2.0.0"}})
+        Path("../Lib/src/lib.pj").unlink()
+        with self.assertRaisesRegex(pjpm.PjpmError, "library entry"):
+            pjpm.remote_dependencies(pjpm.project_dependencies())
+
+    def test_portable_export_includes_explicit_local_library(self):
+        config = Path("../Lib/config.toml")
+        config.write_text(config.read_text().split("[dependencies]")[0])
+        Path("main.pj").write_text("import Lib; public class main(@self) { println(hello()); }")
+        with patch.object(pjpm, "http", side_effect=AssertionError("network")):
+            bundle = pjpm.export_workspace("main.pj")
+        self.assertIn("Lib/init.pj", bundle["files"])
+        self.assertIn("package Lib;", bundle["files"]["Lib/init.pj"])
+
+    def test_malformed_config_reports_package_errors(self):
+        for suffix in ('bin = 3', 'bin = [1]', 'bin = [{}]', 'lib = "x"', 'dependencies = 7'):
+            with self.subTest(suffix=suffix):
+                Path("config.toml").write_text(suffix + '\n[package]\nname="app"\nversion="1.0.0"\n')
+                with self.assertRaises(pjpm.PjpmError):
+                    pjpm.load_manifest()
+
+    def test_config_registry_release(self):
+        text = '[package]\nname="Lib"\nversion="1.0.0"\n[lib]\nname="Lib"\npath="src/lib.pj"\n'
+        with patch.object(pjpm, "http", return_value=text):
+            meta = pjpm.read_registry_manifest("Lib", "a"*40, "Lib")
+        self.assertEqual(meta["manifest"], "config.toml")
+        self.assertEqual(meta["language"], "payjar")
 
 
 if __name__ == "__main__":

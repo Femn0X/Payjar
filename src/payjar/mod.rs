@@ -1122,11 +1122,20 @@ fn load_builtin_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debu
 
 #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) {
+    load_folder_package_recursive(env, pkg_name, alias, debug, &mut Vec::new());
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+fn load_folder_package_recursive(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool, stack: &mut Vec<String>) {
     if load_builtin_package(env, pkg_name, alias, debug) { return; }
 
     // Package names must be plain identifiers: no path traversal.
     if pkg_name.is_empty() || !pkg_name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
         pj_eprintln!("Import Error: invalid package name '{}'", pkg_name); process::exit(1);
+    }
+    if stack.len() >= 64 || stack.iter().any(|name| name == pkg_name) {
+        pj_eprintln!("Import Error: circular import or depth limit: {} -> {}", stack.join(" -> "), pkg_name);
+        process::exit(1);
     }
     let init_path = package_manager::package_init_path(&env.package_root, pkg_name)
         .unwrap_or_else(|msg| { pj_eprintln!("Import Error: {}", msg); process::exit(1); })
@@ -1147,8 +1156,13 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
         }
     }
     if debug { pj_println!("[import] Loading package '{}' from '{}'", pkg_name, init_path); }
-    let mut parser = Parser::new(tokens);
-    let pkg_ast = parser.parse_package_file();
+    let dependencies = collect_imports(&tokens);
+    let pkg_ast = Parser::new(tokens).parse_workspace_library();
+    stack.push(pkg_name.to_owned());
+    for (name, alias) in dependencies {
+        load_folder_package_recursive(env, &name, alias.as_deref(), debug, stack);
+    }
+    stack.pop();
 
     match alias {
         None => {
@@ -1189,6 +1203,36 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
 
 #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn interpret_file(path: &str, debug: bool) {
+    let root = package_manager::project_root_for_script(std::path::Path::new(path));
+    interpret_project_file(path, debug, &root);
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn sync_project_dependencies(root: &std::path::Path) -> Result<(), String> {
+    package_manager::sync_config_dependencies(root)
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn check_project_imports(path: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let tokens = tokenize(&source);
+    let mut env = Env::new();
+    env.package_root = root.to_path_buf();
+    for (name, alias) in collect_imports(&tokens) { load_folder_package(&mut env, &name, alias.as_deref(), false); }
+    Ok(())
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn check_project_file(path: &std::path::Path, library: bool) -> Result<(), String> {
+    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let tokens = tokenize(&source);
+    if library { Parser::new(tokens).parse_workspace_library(); }
+    else { Parser::new(tokens).parse_program(); }
+    Ok(())
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn interpret_project_file(path: &str, debug: bool, root: &std::path::Path) {
     let src = fs::read_to_string(path).unwrap_or_else(|_| {
         pj_eprintln!("Error: Cannot open file '{}'", path); process::exit(1);
     });
@@ -1202,8 +1246,9 @@ pub fn interpret_file(path: &str, debug: bool) {
         pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
+    let prog = Parser::new(tokens).parse_program();
     let mut env = Env::new();
-    env.package_root = package_manager::project_root_for_script(std::path::Path::new(path));
+    env.package_root = root.to_path_buf();
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
         pj_eprintln!("Dependency Error: {}", message);
         process::exit(1);
@@ -1211,8 +1256,6 @@ pub fn interpret_file(path: &str, debug: bool) {
     for (pkg_name, alias) in &imports {
         load_folder_package(&mut env, pkg_name, alias.as_deref(), debug);
     }
-    let mut parser = Parser::new(tokens);
-    let prog = parser.parse_program();
     if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
         pj_eprintln!("{}", msg);
@@ -1301,14 +1344,17 @@ pub fn autorun(debug: bool, skip: &str) {
 }
 
 pub fn print_usage_pjc() {
-    pj_println!("pjc usage:");
-    pj_println!("  cli               open cli mode");
-    pj_println!("  version           show payjar version");
-    pj_println!("  help              show this help page");
-    pj_println!("  autorun           autorun all pj files");
-    pj_println!("    -s <file>       skip <file> in autorun");
-    pj_println!("  -d <file>.pj      enable debug");
-    pj_println!("  <file>.pj         interpret <file>.pj");
+    pj_println!("PJC — Payjar project toolchain");
+    pj_println!("  run [--bin NAME] [--release]   Run a configured executable");
+    pj_println!("  check [--bin NAME]             Parse targets and resolve imports");
+    pj_println!("  build [--bin NAME] [--release] Build portable workspace bundles");
+    pj_println!("  test [--test NAME]             Execute configured test programs");
+    pj_println!("  clean                         Remove generated workspace bundles");
+    pj_println!("  init [NAME] [--bin|--lib]      Initialize current directory");
+    pj_println!("  new NAME [--bin|--lib]         Create a project");
+    pj_println!("  cli                           Interactive REPL");
+    pj_println!("  version                       Print version");
+    pj_println!("  help                          Show help");
 }
 
 
