@@ -30,6 +30,38 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), "original")
             self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_failed_fsync_preserves_metadata_and_removes_stage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.toml"
+            path.write_text("original", encoding="utf-8")
+            with patch.object(pjpm.os, "fsync", side_effect=OSError("sync failure")):
+                with self.assertRaisesRegex(OSError, "sync failure"):
+                    pjpm.atomic_write(path, "replacement")
+            self.assertEqual(path.read_text(encoding="utf-8"), "original")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    @unittest.skipIf(os.name == "nt", "POSIX permissions required")
+    def test_preserves_mode_and_keeps_new_files_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.toml"
+            pjpm.atomic_write(path, "first")
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+            path.chmod(0o640)
+            pjpm.atomic_write(path, "second")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o640)
+
+    @unittest.skipIf(os.name == "nt", "symlink creation may require privileges")
+    def test_rejects_metadata_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.toml"
+            target.write_text("original", encoding="utf-8")
+            path = Path(directory) / "manifest.toml"
+            path.symlink_to(target)
+            with self.assertRaisesRegex(pjpm.PjpmError, "linked metadata"):
+                pjpm.atomic_write(path, "replacement")
+            self.assertTrue(path.is_symlink())
+            self.assertEqual(target.read_text(encoding="utf-8"), "original")
+
     def test_rejects_directory_as_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "manifest.toml"
