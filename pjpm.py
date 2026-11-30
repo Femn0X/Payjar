@@ -456,23 +456,18 @@ def atomic_write(path, text):
         if not stat.S_ISREG(existing.st_mode):
             raise PjpmError(f"refusing to replace non-file metadata: {path}")
         mode = stat.S_IMODE(existing.st_mode) & 0o777
-    temp = None
-    try:
-        # The context manager owns the descriptor even when writing fails.
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="\n", prefix=f".{path.name}-",
-            dir=path.parent, delete=False,
-        ) as stream:
-            temp = Path(stream.name)
+    # A private directory on the same filesystem owns the staged file.
+    # No manual descriptor ownership or unlink of a reused temporary name.
+    with tempfile.TemporaryDirectory(prefix=f".{path.name}-", dir=path.parent) as directory:
+        temp = Path(directory) / "metadata"
+        temp.touch(mode=0o600, exist_ok=False)
+        with temp.open("w", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
             stream.flush()
+            if mode is not None:
+                temp.chmod(mode)
             os.fsync(stream.fileno())
-        if mode is not None:
-            temp.chmod(mode)
         os.replace(temp, path)
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
 
 
 def edit_dependency(text, name, constraint):
