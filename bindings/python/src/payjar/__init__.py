@@ -233,8 +233,13 @@ class Payjar:
                 status = 0
             except BaseException as error:
                 # Exceptions must never unwind through ctypes into Rust.
-                encoded = f"{type(error).__name__}: {error}"
                 status = 1
+                try:
+                    encoded = f"{type(error).__name__}: {error}"
+                except BaseException:
+                    # Even an exception's __str__ can raise. Always return
+                    # a deterministic failure status across the ctypes ABI.
+                    encoded = "host callback raised an unprintable exception"
             try:
                 raw = encoded.encode("utf-8", errors="replace")
                 if len(raw) > 8 * 1024 * 1024:
