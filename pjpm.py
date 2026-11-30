@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Payjar package manager (pjpm). Requires Python 3.11+; standard library only."""
 from __future__ import annotations
-import argparse, functools, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, tomllib, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, functools, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, tomllib, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 
 VERSION = "0.4.0"
@@ -446,13 +446,24 @@ def packages_ready(requirements):
 def atomic_write(path, text):
     """Replace one metadata file atomically, never following an existing link."""
     path = Path(path)
-    if path.is_symlink():
-        raise PjpmError(f"refusing to replace linked metadata: {path}")
-    mode = path.stat().st_mode & 0o777 if path.exists() else None
-    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}-", dir=path.parent)
-    temp = Path(temporary)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+        existing = path.lstat()
+    except FileNotFoundError:
+        mode = None
+    else:
+        if stat.S_ISLNK(existing.st_mode):
+            raise PjpmError(f"refusing to replace linked metadata: {path}")
+        if not stat.S_ISREG(existing.st_mode):
+            raise PjpmError(f"refusing to replace non-file metadata: {path}")
+        mode = stat.S_IMODE(existing.st_mode) & 0o777
+    temp = None
+    try:
+        # The context manager owns the descriptor even when writing fails.
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", prefix=f".{path.name}-",
+            dir=path.parent, delete=False,
+        ) as stream:
+            temp = Path(stream.name)
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
@@ -460,7 +471,8 @@ def atomic_write(path, text):
             temp.chmod(mode)
         os.replace(temp, path)
     finally:
-        temp.unlink(missing_ok=True)
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def edit_dependency(text, name, constraint):
@@ -631,12 +643,17 @@ def install_package(meta, expected_sha256=None):
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     key = rel.as_posix().casefold()
+                    if key == ".pjpm-source.json":
+                        raise PjpmError("registry archive contains a reserved installation marker")
                     if key in seen_files:
                         raise PjpmError("registry archive contains duplicate file paths")
                     seen_files.add(key)
                     with z.open(item) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output)
-        (staging / ".pjpm-source.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+            if not seen_files:
+                raise PjpmError("package archive contains no source files")
+        with (staging / ".pjpm-source.json").open("x", encoding="utf-8") as marker_file:
+            marker_file.write(json.dumps(record, indent=2) + "\n")
         replace_cached_package(staging, dest)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
