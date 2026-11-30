@@ -326,6 +326,41 @@ class ManifestTests(unittest.TestCase):
                 finally:
                     os.chdir(cwd)
 
+    def test_failed_cache_replacement_preserves_old_package(self):
+        source = release("alpha", "1.0.0", commit="a" * 40)
+
+        def archive_with(text):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as archive:
+                archive.writestr("registry-snapshot/alpha/main.py", text)
+            return stream.getvalue()
+
+        with tempfile.TemporaryDirectory() as temp:
+            cwd = os.getcwd()
+            try:
+                os.chdir(temp)
+                with patch.object(pjpm, "http", return_value=archive_with("first")):
+                    pjpm.install_package(source)
+                dest = Path(".pjpm/packages/alpha/1.0.0")
+                original_marker = (dest / ".pjpm-source.json").read_bytes()
+                rename = Path.rename
+
+                def fail_stage_rename(path, target):
+                    if path.name.startswith(".pjpm-stage-"):
+                        raise OSError("simulated replacement failure")
+                    return rename(path, target)
+
+                with patch.object(pjpm, "http", return_value=archive_with("second")), \
+                     patch.object(Path, "rename", fail_stage_rename):
+                    with self.assertRaisesRegex(OSError, "simulated replacement failure"):
+                        pjpm.install_package(source)
+
+                self.assertEqual((dest / "main.py").read_text(), "first")
+                self.assertEqual((dest / ".pjpm-source.json").read_bytes(), original_marker)
+                self.assertEqual(list(dest.parent.glob(".pjpm-*")), [])
+            finally:
+                os.chdir(cwd)
+
     def test_cached_release_replaced_if_archive_changes(self):
         source = release("alpha", "1.0.0", commit="a" * 40)
         def archive_with(text):
