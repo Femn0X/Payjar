@@ -586,6 +586,13 @@ class ConfigPathDependencyTests(unittest.TestCase):
         self.assertIn("Lib/init.pj", bundle["files"])
         self.assertIn("package Lib;", bundle["files"]["Lib/init.pj"])
 
+    def test_malformed_config_reports_package_errors(self):
+        for suffix in ('bin = 3', 'bin = [1]', 'bin = [{}]', 'lib = "x"', 'dependencies = 7'):
+            with self.subTest(suffix=suffix):
+                Path("config.toml").write_text(suffix + '\n[package]\nname="app"\nversion="1.0.0"\n')
+                with self.assertRaises(pjpm.PjpmError):
+                    pjpm.load_manifest()
+
     def test_config_registry_release(self):
         text = '[package]\nname="Lib"\nversion="1.0.0"\n[lib]\nname="Lib"\npath="src/lib.pj"\n'
         with patch.object(pjpm, "http", return_value=text):

@@ -130,8 +130,43 @@ fn build_test_check_and_clean_use_configured_targets() {
     assert!(!command(&["check"]).status.success());
     let keep = root.join("target/payjar/keep.txt");
     fs::write(&keep, "keep").unwrap();
+    fs::remove_file(root.join("test.pj")).unwrap();
     assert!(command(&["clean"]).status.success());
     assert!(!path.exists());
     assert!(keep.is_file());
     assert!(root.join("main.pj").is_file());
+}
+
+#[test]
+fn build_and_clean_reject_unowned_output_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("config.toml"), "[package]\nname=\"app\"\nversion=\"1.0.0\"\n[bin]\nname=\"app\"\npath=\"main.pj\"\n").unwrap();
+    fs::write(root.join("main.pj"), "public class main(@self) {}").unwrap();
+    fs::create_dir_all(root.join("target/payjar")).unwrap();
+    let sentinel = root.join("target/payjar/dev-unrelated.workspace.json");
+    fs::write(&sentinel, "not generated").unwrap();
+    let command = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_Payjar")).current_dir(root)
+        .env("PAYJAR_PYTHON", "python").args(args).output().unwrap();
+    assert!(!command(&["clean"]).status.success());
+    assert!(!command(&["build"]).status.success());
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "not generated");
+    fs::remove_dir_all(root.join("target")).unwrap();
+    assert!(command(&["clean"]).status.success());
+}
+
+#[test]
+#[cfg(unix)]
+fn clean_rejects_redirected_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("config.toml"), "[package]\nname=\"app\"\nversion=\"1.0.0\"\n").unwrap();
+    fs::create_dir_all(root.join("outside/payjar")).unwrap();
+    fs::write(root.join("outside/payjar/.payjar-generated"), "Payjar workspace build output v1\n").unwrap();
+    let sentinel = root.join("outside/payjar/dev-keep.workspace.json");
+    fs::write(&sentinel, "keep").unwrap();
+    std::os::unix::fs::symlink(root.join("outside"), root.join("target")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_Payjar")).current_dir(root).arg("clean").output().unwrap();
+    assert!(!output.status.success());
+    assert!(sentinel.is_file());
 }

@@ -27,12 +27,16 @@ fn target(root: &Path, value: &Value, library: bool) -> Result<Target, String> {
     Ok(Target { name: name.into(), path, library })
 }
 
+pub fn project_root() -> Result<PathBuf, String> {
+    let cwd = env::current_dir().map_err(|e| e.to_string())?;
+    cwd.ancestors().find(|p| p.join("config.toml").is_file())
+        .ok_or("no config.toml found; run PJC init in a project directory")?
+        .canonicalize().map_err(|e| e.to_string())
+}
+
 impl Project {
     pub fn load(release: bool) -> Result<Self, String> {
-        let cwd = env::current_dir().map_err(|e| e.to_string())?;
-        let root = cwd.ancestors().find(|p| p.join("config.toml").is_file())
-            .ok_or("no config.toml found; run PJC init in a project directory")?
-            .canonicalize().map_err(|e| e.to_string())?;
+        let root = project_root()?;
         let raw = fs::read_to_string(root.join("config.toml")).map_err(|e| e.to_string())?;
         let data: Value = toml::from_str(&raw).map_err(|e| format!("invalid config.toml: {e}"))?;
         let package = data.get("package").ok_or("config.toml needs [package]")?;
@@ -70,9 +74,9 @@ impl Project {
             } else { return Err("test must be a [test] table or [[test]] array".into()); }
         }
         let mut test_names = std::collections::BTreeSet::new();
-        if tests.iter().any(|t| !test_names.insert(&t.name)) { return Err("duplicate test name".into()); }
+        if tests.iter().any(|t| !test_names.insert(t.name.to_ascii_lowercase())) { return Err("duplicate test name".into()); }
         let mut names = std::collections::BTreeSet::new();
-        if targets.iter().any(|t| !names.insert(&t.name)) { return Err("duplicate target name".into()); }
+        if targets.iter().any(|t| !names.insert(t.name.to_ascii_lowercase())) { return Err("duplicate target name".into()); }
         let default_run = package.get("default-run").map(|v| v.as_str().map(str::to_owned)
             .ok_or("package.default-run must be a string")).transpose()?;
         if let Some(name) = &default_run {
@@ -125,28 +129,53 @@ pub fn bundled_pjpm(root: &Path, args: &[String]) -> Result<(), String> {
 const GENERATED_MARKER: &str = ".payjar-generated";
 const GENERATED_CONTENT: &str = "Payjar workspace build output v1\n";
 
+// Check each directory before descending into it. Windows directory
+// junctions are reparse points even when they are not classified as symlinks.
+fn is_redirected(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() { return true; }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return true; }
+    }
+    false
+}
+
+fn ordinary_directory(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if is_redirected(&meta) || !meta.is_dir() =>
+            Err(format!("unsafe build directory: {}", path.display())),
+        Ok(_) => {
+            let actual = path.canonicalize().map_err(|e| e.to_string())?;
+            if actual != path { return Err(format!("redirected build directory: {}", path.display())); }
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn output_directory(root: &Path, create: bool) -> Result<Option<PathBuf>, String> {
     let target = root.join("target");
-    let output = target.join("payjar");
-    for folder in [&target, &output] {
-        match fs::symlink_metadata(folder) {
-            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
-                return Err(format!("unsafe build directory: {}", folder.display()));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    if !output.exists() {
+    if !ordinary_directory(&target)? {
         if !create { return Ok(None); }
-        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        fs::create_dir(&target).map_err(|e| e.to_string())?;
+        ordinary_directory(&target)?;
+    }
+    let output = target.join("payjar");
+    if !ordinary_directory(&output)? {
+        if !create { return Ok(None); }
         fs::create_dir(&output).map_err(|e| e.to_string())?;
-        fs::write(output.join(GENERATED_MARKER), GENERATED_CONTENT).map_err(|e| e.to_string())?;
+        ordinary_directory(&output)?;
+        let mut marker = fs::OpenOptions::new().write(true).create_new(true)
+            .open(output.join(GENERATED_MARKER)).map_err(|e| e.to_string())?;
+        marker.write_all(GENERATED_CONTENT.as_bytes()).map_err(|e| e.to_string())?;
+        marker.sync_all().map_err(|e| e.to_string())?;
     }
     let marker = output.join(GENERATED_MARKER);
     let meta = fs::symlink_metadata(&marker).map_err(|_| "refusing to use unmarked target/payjar directory")?;
-    if !meta.is_file() || meta.file_type().is_symlink() || fs::read_to_string(&marker).map_err(|e| e.to_string())? != GENERATED_CONTENT {
+    if !meta.is_file() || is_redirected(&meta) || meta.len() != GENERATED_CONTENT.len() as u64
+        || fs::read_to_string(&marker).map_err(|e| e.to_string())? != GENERATED_CONTENT {
         return Err("refusing to use unmarked target/payjar directory".into());
     }
     Ok(Some(output))
@@ -161,7 +190,7 @@ pub fn build_workspace(project: &Project, targets: &[&Target], release: bool) ->
         let filename = format!("{profile}-{}.workspace.json", target.name);
         let final_path = output.join(&filename);
         if let Ok(meta) = fs::symlink_metadata(&final_path) {
-            if !meta.is_file() || meta.file_type().is_symlink() {
+            if !meta.is_file() || is_redirected(&meta) {
                 return Err(format!("unsafe output file: {filename}"));
             }
         }

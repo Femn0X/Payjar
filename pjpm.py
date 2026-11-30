@@ -52,12 +52,26 @@ def load_manifest(root=Path(".")):
             name = safe_name(pkg.get("name", ""))
             version = safe_version(pkg.get("version", ""))
             language = pkg.get("language", "payjar")
+            if not isinstance(language, str) or not language:
+                raise PjpmError("package.language must be a nonempty string")
             bins = data.get("bin", [])
             if isinstance(bins, dict):
                 bins = [bins]
+            if not isinstance(bins, list) or any(not isinstance(item, dict) for item in bins):
+                raise PjpmError("bin must be a table or array of tables")
+            for item in bins:
+                if not all(isinstance(item.get(key), str) and item[key] for key in ("name", "path")):
+                    raise PjpmError("binary targets require nonempty name and path strings")
             default = pkg.get("default-run")
+            if default is not None and (not isinstance(default, str) or not any(item["name"] == default for item in bins)):
+                raise PjpmError("package.default-run must name a binary")
             selected = next((b for b in bins if b.get("name") == default), None) if default else (bins[0] if len(bins) == 1 else None)
             lib = data.get("lib")
+            if lib is not None and (not isinstance(lib, dict) or not all(isinstance(lib.get(key), str) and lib[key] for key in ("name", "path"))):
+                raise PjpmError("lib must be a table with nonempty name and path strings")
+            for key in ("dependencies", "build"):
+                if not isinstance(data.get(key, {}), dict):
+                    raise PjpmError(f"{key} must be a table")
             runtime = {"adapter": language, "entry": selected.get("path") if selected else None}
             return {"format": "config", "name": name, "version": version, "language": language,
                     "kind": "executable" if bins else "library", "description": pkg.get("description", ""),
@@ -69,7 +83,7 @@ def load_manifest(root=Path(".")):
         try: data = tomllib.loads(v2.read_text(encoding="utf-8"))
         except Exception as e: raise PjpmError(f"invalid {MANIFEST}: {e}")
         p = data.get("package", {})
-        if p.get("schema") != 2: raise PjpmError("pjpackage.toml must declare [package].schema = 2")
+        if not isinstance(p, dict) or p.get("schema") != 2: raise PjpmError("pjpackage.toml must declare [package].schema = 2")
         for key in ("name","version","language"):
             if not isinstance(p.get(key), str) or not p[key]: raise PjpmError(f"missing [package].{key}")
         safe_name(p["name"])
@@ -354,7 +368,7 @@ def dependency_graph_inputs(dependencies):
             else:
                 remote[name] = f"{remote[name]},{spec}" if name in remote else spec
     walk(dependencies, Path.cwd(), 0)
-    for name in set(remote) & set(local):
+    for name in sorted(set(remote) & set(local)):
         if name in versions and not version_ok(versions[name], remote[name]):
             raise PjpmError(f"{name}: local version conflicts with a registry requirement")
         del remote[name]

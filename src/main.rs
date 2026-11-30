@@ -116,11 +116,11 @@ fn project_command(command: &str, args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    let project = project_cli::Project::load(release)?;
     if command == "clean" {
         if !args.is_empty() { return Err("clean takes no options".into()); }
-        return project_cli::clean(&project.root);
+        return project_cli::clean(&project_cli::project_root()?);
     }
+    let project = project_cli::Project::load(release)?;
     if command == "test" && test.is_none() {
         if project.tests.is_empty() { return Err("no configured tests; declare [[test]] targets".into()); }
         let executable = env::current_exe().map_err(|e| e.to_string())?;
