@@ -100,7 +100,11 @@ fn library_entry(root: &Path, name: &str) -> Result<PathBuf, String> {
                 .ok_or("lib.path must be a string")?.to_owned();
         }
     }
-    let relative = Path::new(&entry);
+    checked_library_path(root, name, &entry)
+}
+
+fn checked_library_path(root: &Path, name: &str, entry: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(entry);
     if relative.is_absolute() || relative.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
         return Err("invalid library entry path".into());
     }
@@ -137,6 +141,14 @@ fn explicit_local_packages(root: &Path, found: &mut std::collections::BTreeMap<S
 pub fn package_init_path(project_root: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
         return Err("invalid package name".into());
+    }
+    if let Some(config) = config_value(project_root)? {
+        if let Some(lib) = config.get("lib") {
+            if lib.get("name").and_then(toml::Value::as_str) == Some(name) {
+                let entry = lib.get("path").and_then(toml::Value::as_str).ok_or("lib.path must be a string")?;
+                return checked_library_path(project_root, name, entry);
+            }
+        }
     }
     let mut paths = std::collections::BTreeMap::new();
     explicit_local_packages(project_root, &mut paths, &mut vec![project_root.to_path_buf()])?;

@@ -169,7 +169,7 @@ Use `PJC run --bin app` to select a named binary, `PJC check` to parse configure
 targets, and `PJC cli` to use the standalone REPL. `PJC run` synchronizes declared
 registry dependencies automatically using the bundled PJPM client (Python
 3.11+ required for dependency synchronization). Native compilation through
-`PJC build` is not implemented yet; the interpreter remains the supported backend.
+`PJC build` creates portable workspace source bundles rather than machine code; the interpreter remains the supported backend.
 See [PJPM.md](PJPM.md) for dependency and compatibility details.
 
 ## Examples

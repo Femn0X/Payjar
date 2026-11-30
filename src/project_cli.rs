@@ -4,7 +4,7 @@ use toml::Value;
 
 #[derive(Clone, Debug)]
 pub struct Target { pub name: String, pub path: PathBuf, pub library: bool }
-pub struct Project { pub root: PathBuf, pub targets: Vec<Target>, pub default_run: Option<String>, pub debug: bool }
+pub struct Project { pub root: PathBuf, pub targets: Vec<Target>, pub tests: Vec<Target>, pub default_run: Option<String>, pub debug: bool }
 
 fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
@@ -61,6 +61,16 @@ impl Project {
         }
         if let Some(lib) = data.get("lib") { targets.push(target(&root, lib, true)?); }
         if targets.is_empty() { return Err("config.toml must declare [lib], [bin] or [[bin]]".into()); }
+        let mut tests = Vec::new();
+        if let Some(value) = data.get("test") {
+            if let Some(list) = value.as_array() {
+                for item in list { tests.push(target(&root, item, false)?); }
+            } else if value.is_table() {
+                tests.push(target(&root, value, false)?);
+            } else { return Err("test must be a [test] table or [[test]] array".into()); }
+        }
+        let mut test_names = std::collections::BTreeSet::new();
+        if tests.iter().any(|t| !test_names.insert(&t.name)) { return Err("duplicate test name".into()); }
         let mut names = std::collections::BTreeSet::new();
         if targets.iter().any(|t| !names.insert(&t.name)) { return Err("duplicate target name".into()); }
         let default_run = package.get("default-run").map(|v| v.as_str().map(str::to_owned)
@@ -68,7 +78,7 @@ impl Project {
         if let Some(name) = &default_run {
             if !targets.iter().any(|t| !t.library && &t.name == name) { return Err("default-run must name a binary".into()); }
         }
-        Ok(Self { root, targets, default_run, debug })
+        Ok(Self { root, targets, tests, default_run, debug })
     }
 
     pub fn binary(&self, requested: Option<&str>) -> Result<&Target, String> {
@@ -99,11 +109,90 @@ pub fn scaffold(command: &str, args: &[String]) -> Result<(), String> {
     }
     if let Some(kind) = kind { translated.extend(["--kind".into(), kind.into()]); }
     if command == "init" { translated.push("--scaffold".into()); }
+    bundled_pjpm(&env::current_dir().map_err(|e| e.to_string())?, &translated)
+}
+
+pub fn bundled_pjpm(root: &Path, args: &[String]) -> Result<(), String> {
     let python = env::var_os("PAYJAR_PYTHON").unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
-    let mut child = Command::new(python).args(["-I", "-"]).args(translated).stdin(Stdio::piped()).spawn()
+    let mut child = Command::new(python).current_dir(root).args(["-I", "-"]).args(args).stdin(Stdio::piped()).spawn()
         .map_err(|e| format!("cannot launch bundled PJPM: {e}"))?;
     let result = child.stdin.take().ok_or("PJPM stdin unavailable")?.write_all(include_str!("../pjpm.py").as_bytes());
     let status = child.wait().map_err(|e| e.to_string())?;
     result.map_err(|e| e.to_string())?;
-    if status.success() { Ok(()) } else { Err("project creation failed".into()) }
+    if status.success() { Ok(()) } else { Err(format!("bundled PJPM exited with status {status}")) }
+}
+
+const GENERATED_MARKER: &str = ".payjar-generated";
+const GENERATED_CONTENT: &str = "Payjar workspace build output v1\n";
+
+fn output_directory(root: &Path, create: bool) -> Result<Option<PathBuf>, String> {
+    let target = root.join("target");
+    let output = target.join("payjar");
+    for folder in [&target, &output] {
+        match fs::symlink_metadata(folder) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err(format!("unsafe build directory: {}", folder.display()));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if !output.exists() {
+        if !create { return Ok(None); }
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        fs::create_dir(&output).map_err(|e| e.to_string())?;
+        fs::write(output.join(GENERATED_MARKER), GENERATED_CONTENT).map_err(|e| e.to_string())?;
+    }
+    let marker = output.join(GENERATED_MARKER);
+    let meta = fs::symlink_metadata(&marker).map_err(|_| "refusing to use unmarked target/payjar directory")?;
+    if !meta.is_file() || meta.file_type().is_symlink() || fs::read_to_string(&marker).map_err(|e| e.to_string())? != GENERATED_CONTENT {
+        return Err("refusing to use unmarked target/payjar directory".into());
+    }
+    Ok(Some(output))
+}
+
+pub fn build_workspace(project: &Project, targets: &[&Target], release: bool) -> Result<(), String> {
+    let output = output_directory(&project.root, true)?.ok_or("missing output directory")?;
+    let profile = if release { "release" } else { "dev" };
+    for target in targets {
+        let entry = target.path.strip_prefix(&project.root).map_err(|_| "target escapes project")?;
+        let entry = entry.to_str().ok_or("target path is not UTF-8")?.replace('\\', "/");
+        let filename = format!("{profile}-{}.workspace.json", target.name);
+        let final_path = output.join(&filename);
+        if let Ok(meta) = fs::symlink_metadata(&final_path) {
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return Err(format!("unsafe output file: {filename}"));
+            }
+        }
+        let staging = tempfile::tempdir_in(&output).map_err(|e| e.to_string())?;
+        let bundle = staging.path().join("workspace.json");
+        bundled_pjpm(&project.root, &[
+            "export-workspace".into(), entry, "--output".into(),
+            bundle.to_str().ok_or("output path is not UTF-8")?.into(),
+        ])?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&output).map_err(|e| e.to_string())?;
+        let mut source = fs::File::open(&bundle).map_err(|e| e.to_string())?;
+        std::io::copy(&mut source, &mut temporary).map_err(|e| e.to_string())?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary.persist(&final_path).map_err(|e| e.to_string())?;
+        println!("Built {} (portable source bundle, not native executable)", final_path.display());
+    }
+    Ok(())
+}
+
+pub fn clean(root: &Path) -> Result<(), String> {
+    let Some(output) = output_directory(root, false)? else { return Ok(()); };
+    for entry in fs::read_dir(&output).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if (name.starts_with("dev-") || name.starts_with("release-")) && name.ends_with(".workspace.json") {
+            if entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                fs::remove_file(entry.path()).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    println!("Cleaned generated Payjar workspace bundles");
+    Ok(())
 }

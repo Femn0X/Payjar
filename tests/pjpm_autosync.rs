@@ -102,3 +102,36 @@ fn native_project_creation_uses_only_config_and_preserves_existing_files() {
     let result = Command::new(binary).current_dir(root.join("DemoLib")).arg("check").output().unwrap();
     assert!(result.status.success());
 }
+
+#[test]
+fn build_test_check_and_clean_use_configured_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("config.toml"), "[package]\nname=\"app\"\nversion=\"1.0.0\"\n[bin]\nname=\"app\"\npath=\"main.pj\"\n[lib]\nname=\"Library\"\npath=\"lib.pj\"\n[[test]]\nname=\"smoke\"\npath=\"test.pj\"\n").unwrap();
+    fs::write(root.join("main.pj"), "import Library; public class main(@self) { println(answer()); }").unwrap();
+    fs::write(root.join("lib.pj"), "package Library; func answer() -> Int { return 42; }").unwrap();
+    fs::write(root.join("test.pj"), "public class main(@self) { println(73); }").unwrap();
+    let command = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_Payjar")).current_dir(root)
+        .env("PAYJAR_PYTHON", "python").env_remove("PAYJAR_PJPM").args(args).output().unwrap();
+    let built = command(&["build", "--release"]);
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let path = root.join("target/payjar/release-app.workspace.json");
+    let bundle: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let files: std::collections::BTreeMap<String, String> = serde_json::from_value(bundle["files"].clone()).unwrap();
+    let mut engine = payjar::Payjar::new();
+    assert_eq!(engine.run_workspace(bundle["entry"].as_str().unwrap(), &files).unwrap().stdout, "42\n");
+    assert!(command(&["build", "--release"]).status.success());
+    let tests = command(&["test"]);
+    assert!(tests.status.success());
+    assert!(String::from_utf8_lossy(&tests.stdout).contains("1 passed; 0 failed"));
+    fs::write(root.join("test.pj"), "public class main(@self) { system.exit(1); }").unwrap();
+    assert!(!command(&["test"]).status.success());
+    fs::write(root.join("main.pj"), "import Missing; public class main(@self) {}").unwrap();
+    assert!(!command(&["check"]).status.success());
+    let keep = root.join("target/payjar/keep.txt");
+    fs::write(&keep, "keep").unwrap();
+    assert!(command(&["clean"]).status.success());
+    assert!(!path.exists());
+    assert!(keep.is_file());
+    assert!(root.join("main.pj").is_file());
+}

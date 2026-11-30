@@ -17,7 +17,7 @@ required-features = ["native-cli"]
 
 [features]
 default = ["native-cli"]
-native-cli = ["native-host", "desktop", "database", "network", "native-random"]
+native-cli = ["dep:tempfile", "native-host", "desktop", "database", "network", "native-random"]
 native-host = ["dep:toml"]
 desktop = ["dep:eframe", "dep:egui", "dep:rfd"]
 database = ["dep:rusqlite"]
@@ -34,6 +34,7 @@ rustc-hash = "2"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 toml = { version = "0.8", optional = true }
+tempfile = { version = "3", optional = true }
 eframe = { version = "0.27", optional = true }
 egui = { version = "0.27", optional = true }
 rfd = { version = "0.14", optional = true }

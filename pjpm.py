@@ -1021,7 +1021,9 @@ def cmd_info(args):
 
 def cmd_build(args):
     m=load_manifest(); b=m["build"]; adapter=b.get("adapter",m["language"])
-    if adapter=="custom":
+    if adapter in ("payjar", "pj"):
+        vector=[shutil.which("PJC") or shutil.which("Payjar") or "PJC", "build"]
+    elif adapter=="custom":
         vector=b.get("command")
     elif adapter in ("cargo", "rust"):
         vector=["cargo", *b.get("args", ["build", "--release"])]
@@ -1131,8 +1133,7 @@ def locked_workspace_packages(root, lock):
             raise PjpmError(f"{name}@{version}: {manifest['language']} requires a runtime adapter; cannot export as Payjar source")
         if manifest["format"] in ("v2", "config") and (manifest["name"] != name or manifest["version"] != version):
             raise PjpmError(f"{name}@{version}: installed manifest does not match lock")
-        if not (installed / "init.pj").is_file():
-            raise PjpmError(f"{name}@{version}: portable package requires init.pj")
+        library_entry(installed, manifest)
         yield name, installed
 
 
@@ -1141,11 +1142,14 @@ def export_workspace(entry):
     entry = workspace_path(entry)
     root = Path.cwd()
     files = {}
+    origins = {}
     total = 0
 
     def add(path, source):
         nonlocal total
         if path in files:
+            if origins[path] == source.resolve():
+                return
             raise PjpmError(f"workspace path collision: {path}")
         if len(files) >= WORKSPACE_MAX_FILES:
             raise PjpmError("workspace exceeds 512 source files")
@@ -1157,6 +1161,7 @@ def export_workspace(entry):
         if total > WORKSPACE_MAX_BYTES:
             raise PjpmError("workspace exceeds 8 MiB of source")
         files[path] = raw.decode("utf-8")
+        origins[path] = source.resolve()
 
     for path, source in workspace_sources(root):
         add(path, source)
@@ -1168,11 +1173,27 @@ def export_workspace(entry):
         if requirements and not packages_ready(requirements):
             raise PjpmError("locked dependencies are not ready; run pjpm sync explicitly first")
     declared = project_dependencies() if (root / CONFIG).is_file() else {}
-    if any(isinstance(spec, dict) for spec in declared.values()):
-        raise PjpmError("portable export of explicit path dependencies is not implemented; use native PJC run")
-    for name, installed in locked_workspace_packages(root, lock):
+    _, local = dependency_graph_inputs(declared)
+    def add_library(name, installed):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise PjpmError(f"{name}: portable import requires an identifier package name")
+        manifest = load_manifest(installed)
+        library = library_entry(installed, manifest)
         for path, source in workspace_sources(installed):
             add(f"{name}/{path}", source)
+        add(f"{name}/init.pj", library)
+
+    for name, installed in sorted(local.items()):
+        add_library(name, installed)
+    if (root / CONFIG).is_file():
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+        if isinstance(config.get("lib"), dict):
+            name = safe_name(config["lib"].get("name", ""))
+            add(f"{name}/init.pj", library_entry(root, {"lib": config["lib"]}))
+    for name, installed in locked_workspace_packages(root, lock):
+        if name in local:
+            raise PjpmError(f"{name}: local and registry sources conflict")
+        add_library(name, installed)
     return {"schema": 1, "name": root.name, "entry": entry, "files": dict(sorted(files.items()))}
 
 

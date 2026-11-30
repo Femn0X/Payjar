@@ -577,6 +577,15 @@ class ConfigPathDependencyTests(unittest.TestCase):
         with self.assertRaisesRegex(pjpm.PjpmError, "library entry"):
             pjpm.remote_dependencies(pjpm.project_dependencies())
 
+    def test_portable_export_includes_explicit_local_library(self):
+        config = Path("../Lib/config.toml")
+        config.write_text(config.read_text().split("[dependencies]")[0])
+        Path("main.pj").write_text("import Lib; public class main(@self) { println(hello()); }")
+        with patch.object(pjpm, "http", side_effect=AssertionError("network")):
+            bundle = pjpm.export_workspace("main.pj")
+        self.assertIn("Lib/init.pj", bundle["files"])
+        self.assertIn("package Lib;", bundle["files"]["Lib/init.pj"])
+
     def test_config_registry_release(self):
         text = '[package]\nname="Lib"\nversion="1.0.0"\n[lib]\nname="Lib"\npath="src/lib.pj"\n'
         with patch.object(pjpm, "http", return_value=text):

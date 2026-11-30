@@ -1208,6 +1208,21 @@ pub fn interpret_file(path: &str, debug: bool) {
 }
 
 #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn sync_project_dependencies(root: &std::path::Path) -> Result<(), String> {
+    package_manager::sync_config_dependencies(root)
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn check_project_imports(path: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let tokens = tokenize(&source);
+    let mut env = Env::new();
+    env.package_root = root.to_path_buf();
+    for (name, alias) in collect_imports(&tokens) { load_folder_package(&mut env, &name, alias.as_deref(), false); }
+    Ok(())
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn check_project_file(path: &std::path::Path, library: bool) -> Result<(), String> {
     let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
     let tokens = tokenize(&source);
@@ -1331,7 +1346,10 @@ pub fn autorun(debug: bool, skip: &str) {
 pub fn print_usage_pjc() {
     pj_println!("PJC — Payjar project toolchain");
     pj_println!("  run [--bin NAME] [--release]   Run a configured executable");
-    pj_println!("  check [--bin NAME]             Parse configured source targets");
+    pj_println!("  check [--bin NAME]             Parse targets and resolve imports");
+    pj_println!("  build [--bin NAME] [--release] Build portable workspace bundles");
+    pj_println!("  test [--test NAME]             Execute configured test programs");
+    pj_println!("  clean                         Remove generated workspace bundles");
     pj_println!("  init [NAME] [--bin|--lib]      Initialize current directory");
     pj_println!("  new NAME [--bin|--lib]         Create a project");
     pj_println!("  cli                           Interactive REPL");
