@@ -56,3 +56,23 @@ class SdkDistributionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "platform wheel"):
             assemble(self.staging, self.out, self.provenance)
         self.assertFalse((self.out / "payjar-sdk.zip").exists())
+
+    def test_existing_checksum_preserved_and_partial_archive_removed(self):
+        self.out.mkdir()
+        checksum = self.out / "SHA256SUMS"
+        checksum.write_text("existing checksum", encoding="ascii")
+        with self.assertRaises(FileExistsError):
+            assemble(self.staging, self.out, self.provenance)
+        self.assertEqual(checksum.read_text(encoding="ascii"), "existing checksum")
+        self.assertFalse((self.out / "payjar-sdk.zip").exists())
+        checksum.unlink()
+        self.assertTrue(assemble(self.staging, self.out, self.provenance).is_file())
+
+    def test_existing_archive_preserved(self):
+        self.out.mkdir()
+        bundle = self.out / "payjar-sdk.zip"
+        bundle.write_bytes(b"existing archive")
+        with self.assertRaises(FileExistsError):
+            assemble(self.staging, self.out, self.provenance)
+        self.assertEqual(bundle.read_bytes(), b"existing archive")
+        self.assertFalse((self.out / "SHA256SUMS").exists())
