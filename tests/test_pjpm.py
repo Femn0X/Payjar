@@ -19,6 +19,34 @@ def release(name, version, dependencies=None, commit=None, path=None):
             "commit": commit, "path": path or name}
 
 
+class AtomicWriteTests(unittest.TestCase):
+    def test_failed_replace_preserves_metadata_and_removes_temp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.toml"
+            path.write_text("original", encoding="utf-8")
+            with patch.object(pjpm.os, "replace", side_effect=OSError("disk failure")):
+                with self.assertRaisesRegex(OSError, "disk failure"):
+                    pjpm.atomic_write(path, "replacement")
+            self.assertEqual(path.read_text(encoding="utf-8"), "original")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_rejects_directory_as_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.toml"
+            path.mkdir()
+            with self.assertRaisesRegex(pjpm.PjpmError, "non-file metadata"):
+                pjpm.atomic_write(path, "replacement")
+            self.assertTrue(path.is_dir())
+
+    def test_atomic_write_creates_and_replaces_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.toml"
+            pjpm.atomic_write(path, "first")
+            pjpm.atomic_write(path, "second")
+            self.assertEqual(path.read_text(encoding="utf-8"), "second")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+
 class ManifestTests(unittest.TestCase):
     def tearDown(self):
         pjpm.registry_index.cache_clear()
@@ -325,6 +353,40 @@ class ManifestTests(unittest.TestCase):
                     self.assertFalse(Path(".pjpm/packages/alpha/1.0.0").exists())
                 finally:
                     os.chdir(cwd)
+
+    def test_invalid_replacement_archive_preserves_old_package(self):
+        source = release("alpha", "1.0.0", commit="a" * 40)
+
+        def archive_with(member, text=""):
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as archive:
+                archive.writestr(member, text)
+            return stream.getvalue()
+
+        with tempfile.TemporaryDirectory() as temp:
+            cwd = os.getcwd()
+            try:
+                os.chdir(temp)
+                with patch.object(pjpm, "http", return_value=archive_with(
+                    "registry/alpha/main.py", "original"
+                )):
+                    pjpm.install_package(source)
+                dest = Path(".pjpm/packages/alpha/1.0.0")
+                old_marker = (dest / ".pjpm-source.json").read_bytes()
+                for member, message in [
+                    ("registry/alpha/empty/", "no source files"),
+                    ("registry/alpha/.pjpm-source.json", "reserved installation marker"),
+                ]:
+                    with self.subTest(member=member), patch.object(
+                        pjpm, "http", return_value=archive_with(member)
+                    ):
+                        with self.assertRaisesRegex(pjpm.PjpmError, message):
+                            pjpm.install_package(source)
+                        self.assertEqual((dest / "main.py").read_text(), "original")
+                        self.assertEqual((dest / ".pjpm-source.json").read_bytes(), old_marker)
+                        self.assertEqual(list(dest.parent.glob(".pjpm-*")), [])
+            finally:
+                os.chdir(cwd)
 
     def test_failed_cache_replacement_preserves_old_package(self):
         source = release("alpha", "1.0.0", commit="a" * 40)
