@@ -95,6 +95,23 @@ class SdkTests(unittest.TestCase):
             code = 'println(hostCall("Demo", "identity", [9007199254740993]));'
             self.assertEqual(engine.run_with_host(code, {"Demo": {"identity": lambda n: n}}, statements=True).stdout, "9007199254740993\n")
 
+    def test_host_exception_with_broken_str(self):
+        class BrokenError(Exception):
+            def __str__(self):
+                raise RuntimeError("cannot format exception")
+
+        def fail():
+            raise BrokenError()
+
+        with Payjar() as engine:
+            with self.assertRaises(PayjarError) as caught:
+                engine.run_with_host(
+                    'hostCall("Demo", "fail", []);',
+                    {"Demo": {"fail": fail}}, statements=True)
+            self.assertEqual(caught.exception.kind, ErrorKind.RUNTIME)
+            self.assertIn("unprintable exception", str(caught.exception))
+            self.assertEqual(engine.run_statements("println(42);").stdout, "42\n")
+
     def test_step_budget(self):
         with Payjar() as engine:
             engine.set_step_limit(100)
