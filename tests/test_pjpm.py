@@ -30,6 +30,17 @@ class AtomicWriteTests(unittest.TestCase):
             self.assertEqual(path.read_text(encoding="utf-8"), "original")
             self.assertEqual(list(path.parent.iterdir()), [path])
 
+    def test_successful_replace_needs_no_post_commit_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.toml"
+            path.write_text("original", encoding="utf-8")
+            # An atomic replacement consumes the temporary file. No cleanup
+            # operation should be able to turn that successful commit into an error.
+            with patch.object(Path, "unlink", side_effect=OSError("cleanup failure")):
+                pjpm.atomic_write(path, "replacement")
+            self.assertEqual(path.read_text(encoding="utf-8"), "replacement")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_failed_fsync_preserves_metadata_and_removes_stage(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "manifest.toml"
