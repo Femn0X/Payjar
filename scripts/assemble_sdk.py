@@ -82,15 +82,31 @@ def assemble(staging, output, provenance, license_file=ROOT / "LICENSE"):
     entries = [{"path": name, "bytes": path.stat().st_size, "sha256": digest(path)}
                for name, path in sources]
     output.mkdir(parents=True, exist_ok=True)
+    return write_distribution(output, sources, provenance, entries)
+
+
+def write_distribution(output, sources, provenance, entries):
     bundle = output / "payjar-sdk.zip"
-    with zipfile.ZipFile(bundle, "x", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, path in sources:
-            archive.write(path, name)
-        archive.writestr("manifest.json", json.dumps({
-            "schema": 1, **provenance, "files": entries,
-        }, indent=2) + "\n")
-    with (output / "SHA256SUMS").open("x", encoding="ascii") as stream:
-        stream.write(f"{digest(bundle)}  {bundle.name}\n")
+    checksums = output / "SHA256SUMS"
+    created = []
+    try:
+        # Exclusive creation preserves any existing distribution. Track
+        # only files owned by this invocation so failures can be retried.
+        with bundle.open("xb") as target:
+            created.append(bundle)
+            with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name, path in sources:
+                    archive.write(path, name)
+                archive.writestr("manifest.json", json.dumps({
+                    **provenance, "schema": 1, "files": entries,
+                }, indent=2) + "\n")
+        with checksums.open("x", encoding="ascii") as stream:
+            created.append(checksums)
+            stream.write(f"{digest(bundle)}  {bundle.name}\n")
+    except BaseException:
+        for path in reversed(created):
+            path.unlink()
+        raise
     return bundle
 
 
