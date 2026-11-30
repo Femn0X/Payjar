@@ -545,6 +545,30 @@ def checked_archive_parts(filename):
     return parts
 
 
+def replace_cached_package(staging, dest):
+    """Keep the previous cache until the staged replacement is in place."""
+    if not dest.exists():
+        staging.rename(dest)
+        return
+    backup_dir = Path(tempfile.mkdtemp(prefix=".pjpm-backup-", dir=dest.parent))
+    backup = backup_dir / "previous"
+    try:
+        dest.rename(backup)
+        try:
+            staging.rename(dest)
+        except BaseException:
+            # If restoration itself fails, leave the original in backup_dir
+            # rather than deleting the only remaining copy.
+            backup.rename(dest)
+            raise
+    except BaseException:
+        if not backup.exists():
+            backup_dir.rmdir()
+        raise
+    else:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
+
 def install_package(meta, expected_sha256=None):
     name = safe_name(meta["name"])
     version = safe_version(meta["version"])
@@ -613,10 +637,8 @@ def install_package(meta, expected_sha256=None):
                     with z.open(item) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output)
         (staging / ".pjpm-source.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        if dest.exists():
-            shutil.rmtree(dest)
-        staging.rename(dest)
-    except Exception:
+        replace_cached_package(staging, dest)
+    except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     print(f"installed {name} {version} -> {dest}")
