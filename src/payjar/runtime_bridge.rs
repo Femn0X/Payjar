@@ -22,6 +22,7 @@ trait RuntimeAdapter {
     fn executable(&self) -> &'static str;
     fn override_env(&self) -> &'static str;
     fn suffix(&self) -> &'static str;
+    fn submodule_separator(&self) -> &'static str { "." }
     fn source(&self) -> &'static str;
 }
 
@@ -39,6 +40,7 @@ impl RuntimeAdapter for Node {
     fn executable(&self) -> &'static str { "node" }
     fn override_env(&self) -> &'static str { "PAYJAR_NODE" }
     fn suffix(&self) -> &'static str { ".cjs" }
+    fn submodule_separator(&self) -> &'static str { "/" }
     fn source(&self) -> &'static str { include_str!("bridge/node.cjs") }
 }
 struct Lua;
@@ -60,9 +62,8 @@ struct Worker {
     _script: tempfile::TempPath,
 }
 impl Worker {
-    fn start(adapter: &dyn RuntimeAdapter, project: &Path) -> Result<Self> {
+    fn start(adapter: &dyn RuntimeAdapter, project: &Path, root: &Path) -> Result<Self> {
         let project = project.canonicalize().map_err(|e| format!("Cannot resolve project: {e}"))?;
-        let root = project.join(".pjpm/foreign").join(adapter.language());
         if root.exists() {
             let actual = root.canonicalize().map_err(|e| e.to_string())?;
             if !actual.starts_with(&project) {
@@ -164,21 +165,53 @@ impl BridgeManager {
             serde_json::from_str(&fs::read_to_string(&path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Invalid foreign package metadata: {e}"))?
         } else { json!({}) };
-        let record = metadata.get(name);
+        let project = project.canonicalize().map_err(|e| e.to_string())?;
+        let (base, suffix) = name.split_once('.').unwrap_or((name, ""));
+        let mut registry_root = None;
+        let mut registry_record = None;
+        let lock_path = project.join("pjpm.lock");
+        if lock_path.is_file() {
+            let lock: Json = serde_json::from_str(&fs::read_to_string(&lock_path).map_err(|e| e.to_string())?)
+                .map_err(|e| format!("Invalid pjpm.lock: {e}"))?;
+            if let Some(entry) = lock["packages"].as_array().and_then(|p| p.iter().find(|r| r["name"].as_str() == Some(base))) {
+                let version = entry["version"].as_str().ok_or("Missing locked version")?;
+                if version.is_empty() || matches!(version, "." | "..")
+                    || !version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'.'|b'_'|b'-'|b'+')) {
+                    return Err("Invalid locked version".into());
+                }
+                let cache = project.join(".pjpm/packages");
+                let dir = cache.join(base).join(version);
+                if dir.is_dir() {
+                    let actual = dir.canonicalize().map_err(|e| e.to_string())?;
+                    if !actual.starts_with(&cache) { return Err("Registry package escapes cache".into()); }
+                    let marker = actual.join(".pjpm-bridge.json");
+                    if marker.is_file() {
+                        registry_record = Some(serde_json::from_str::<Json>(&fs::read_to_string(marker).map_err(|e| e.to_string())?)
+                            .map_err(|e| format!("Invalid registry bridge metadata: {e}"))?);
+                        registry_root = Some(actual.join(".pjpm-runtime"));
+                    }
+                }
+            }
+        }
+        let record = registry_record.as_ref().or_else(|| metadata.get(base));
         let (language, module, stdlib) = if let Some(record) = record {
             (record["language"].as_str().ok_or("Missing package language")?,
              record["module"].as_str().ok_or("Missing package import name")?, false)
-        } else { ("python", name, true) };
+        } else { ("python", base, true) };
+        let adapters: [&dyn RuntimeAdapter; 3] = [&Python, &Node, &Lua];
+        let adapter = adapters.into_iter().find(|a| a.language() == language)
+            .ok_or_else(|| format!("No runtime adapter for {language}"))?;
+        let separator = adapter.submodule_separator();
+        let module = if suffix.is_empty() { module.to_string() }
+            else { format!("{module}{separator}{}", suffix.replace('.', separator)) };
         if !module.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@'))
             || module.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
             return Err("Invalid foreign module name".into());
         }
-        let adapters: [&dyn RuntimeAdapter; 3] = [&Python, &Node, &Lua];
-        let adapter = adapters.into_iter().find(|a| a.language() == language)
-            .ok_or_else(|| format!("No runtime adapter for {language}"))?;
-        let key = format!("{}:{}", project.display(), language);
+        let root = registry_root.unwrap_or_else(|| project.join(".pjpm/foreign").join(language));
+        let key = format!("{}:{}", root.display(), language);
         if !self.workers.contains_key(&key) {
-            self.workers.insert(key.clone(), Rc::new(RefCell::new(Worker::start(adapter, project)?)));
+            self.workers.insert(key.clone(), Rc::new(RefCell::new(Worker::start(adapter, &project, &root)?)));
         }
         let worker = self.workers[&key].clone();
         let result = worker.borrow_mut().request(json!({"op":"import","module":module,"stdlib":stdlib}));
