@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Payjar package manager (pjpm). Requires Python 3.11+; standard library only."""
 from __future__ import annotations
-import argparse, functools, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, tomllib, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, functools, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, tomllib, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path, PurePosixPath
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 REGISTRY = os.environ.get("PJPM_REGISTRY", "https://github.com/Femn0X/Payjar-Packages")
 API = "https://api.github.com"
 LOCK = "pjpm.lock"
 MANIFEST = "pjpackage.toml"
+CONFIG = "config.toml"
 LEGACY = "package.toml"
 
 class PjpmError(Exception): pass
@@ -17,7 +18,11 @@ def http(url, binary=False, missing_ok=False):
     req = urllib.request.Request(url, headers={"User-Agent":"pjpm/0.3", "Accept":"application/vnd.github+json"})
     try:
         with urllib.request.urlopen(req, timeout=30) as res:
-            return res.read() if binary else res.read().decode("utf-8")
+            limit = 128 * 1024 * 1024 if binary else 8 * 1024 * 1024
+            data = res.read(limit + 1)
+            if len(data) > limit:
+                raise PjpmError("registry response exceeds size limit")
+            return data if binary else data.decode("utf-8")
     except urllib.error.HTTPError as e:
         if missing_ok and e.code == 404:
             return None
@@ -26,7 +31,7 @@ def http(url, binary=False, missing_ok=False):
         raise PjpmError(f"request failed: {url}: {e}") from e
 
 def safe_name(name):
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in (".", ".."):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) or name in (".", ".."):
         raise PjpmError(f"invalid package name: {name!r}")
     return name
 
@@ -37,13 +42,48 @@ def safe_version(version):
 
 
 def load_manifest(root=Path(".")):
+    config = root / CONFIG
+    if config.is_file():
+        data = tomllib.loads(config.read_text(encoding="utf-8"))
+        if "package" in data:
+            pkg = data["package"]
+            if not isinstance(pkg, dict):
+                raise PjpmError("config.toml [package] must be a table")
+            name = safe_name(pkg.get("name", ""))
+            version = safe_version(pkg.get("version", ""))
+            language = pkg.get("language", "payjar")
+            if not isinstance(language, str) or not language:
+                raise PjpmError("package.language must be a nonempty string")
+            bins = data.get("bin", [])
+            if isinstance(bins, dict):
+                bins = [bins]
+            if not isinstance(bins, list) or any(not isinstance(item, dict) for item in bins):
+                raise PjpmError("bin must be a table or array of tables")
+            for item in bins:
+                if not all(isinstance(item.get(key), str) and item[key] for key in ("name", "path")):
+                    raise PjpmError("binary targets require nonempty name and path strings")
+            default = pkg.get("default-run")
+            if default is not None and (not isinstance(default, str) or not any(item["name"] == default for item in bins)):
+                raise PjpmError("package.default-run must name a binary")
+            selected = next((b for b in bins if b.get("name") == default), None) if default else (bins[0] if len(bins) == 1 else None)
+            lib = data.get("lib")
+            if lib is not None and (not isinstance(lib, dict) or not all(isinstance(lib.get(key), str) and lib[key] for key in ("name", "path"))):
+                raise PjpmError("lib must be a table with nonempty name and path strings")
+            for key in ("dependencies", "build"):
+                if not isinstance(data.get(key, {}), dict):
+                    raise PjpmError(f"{key} must be a table")
+            runtime = {"adapter": language, "entry": selected.get("path") if selected else None}
+            return {"format": "config", "name": name, "version": version, "language": language,
+                    "kind": "executable" if bins else "library", "description": pkg.get("description", ""),
+                    "build": data.get("build", {}), "runtime": runtime,
+                    "dependencies": data.get("dependencies", {}), "raw": data, "lib": lib}
     v2 = root / MANIFEST
     old = root / LEGACY
     if v2.exists():
         try: data = tomllib.loads(v2.read_text(encoding="utf-8"))
         except Exception as e: raise PjpmError(f"invalid {MANIFEST}: {e}")
         p = data.get("package", {})
-        if p.get("schema") != 2: raise PjpmError("pjpackage.toml must declare [package].schema = 2")
+        if not isinstance(p, dict) or p.get("schema") != 2: raise PjpmError("pjpackage.toml must declare [package].schema = 2")
         for key in ("name","version","language"):
             if not isinstance(p.get(key), str) or not p[key]: raise PjpmError(f"missing [package].{key}")
         safe_name(p["name"])
@@ -126,7 +166,7 @@ def read_registry_manifest(name, ref, path):
         raise PjpmError("package source must be the legacy main branch or an immutable commit SHA")
     repo = registry_repo()
     base = f"https://raw.githubusercontent.com/{repo}/{ref}/{urllib.parse.quote(path, safe='/')}"
-    for filename in (MANIFEST, LEGACY):
+    for filename in (CONFIG, MANIFEST, LEGACY):
         raw = http(f"{base}/{filename}", missing_ok=True)
         if raw is None:
             continue
@@ -134,15 +174,17 @@ def read_registry_manifest(name, ref, path):
             data = tomllib.loads(raw)
         except (ValueError, TypeError) as e:
             raise PjpmError(f"{name}: invalid {filename} at {ref}: {e}") from e
-        if filename == MANIFEST:
+        if filename == CONFIG and "package" not in data:
+            continue
+        if filename in (CONFIG, MANIFEST):
             pkg = data.get("package", {})
-            if pkg.get("schema") != 2 or pkg.get("name") != name:
+            if not isinstance(pkg, dict) or (filename == MANIFEST and pkg.get("schema") != 2) or pkg.get("name") != name:
                 raise PjpmError(f"{name}: v2 manifest schema or name mismatch at {ref}")
             version = pkg.get("version")
             if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
                 raise PjpmError(f"{name}: v2 release version must be SemVer")
             deps = data.get("dependencies", {})
-            language = pkg.get("language", "unknown")
+            language = pkg.get("language", "payjar" if filename == CONFIG else "unknown")
         else:
             version = safe_version(str(data.get("version", "0.0.0")))
             deps = {}
@@ -235,37 +277,106 @@ def version_ok(version, constraint):
             return False
     return True
 
-def project_dependencies():
+def project_dependencies(manifest_dependencies=None):
     """Merge project v2 dependencies with config.toml [dependencies]."""
     dependencies = {}
     if Path(MANIFEST).is_file() or Path(LEGACY).is_file() or Path("init.pj").is_file():
-        dependencies.update(load_manifest()["dependencies"])
+        dependencies.update(load_manifest()["dependencies"] if manifest_dependencies is None else manifest_dependencies)
     config = Path("config.toml")
     if config.is_file():
         try:
             data = tomllib.loads(config.read_text(encoding="utf-8"))
         except (ValueError, OSError) as e:
             raise PjpmError(f"invalid config.toml: {e}") from e
-        declared = data.get("dependencies", {})
+        if "package" in data:
+            dependencies = {}
+        declared = manifest_dependencies if "package" in data and manifest_dependencies is not None else data.get("dependencies", {})
         if not isinstance(declared, dict):
             raise PjpmError("config.toml [dependencies] must be a TOML table")
         for name, constraint in declared.items():
             safe_name(name)
-            if not isinstance(constraint, str) or not constraint.strip():
-                raise PjpmError(f"config.toml: {name} must have a nonempty version constraint string")
+            validate_dependency(name, constraint)
             if name in dependencies and dependencies[name] != constraint:
+                if isinstance(constraint, dict) or isinstance(dependencies[name], dict):
+                    raise PjpmError(f"{name}: conflicting dependency declarations")
                 constraint = f"{dependencies[name]},{constraint}"
             dependencies[name] = constraint
+    for name, constraint in dependencies.items():
+        safe_name(name)
+        validate_dependency(name, constraint)
     if not dependencies and not (Path(MANIFEST).exists() or Path(LEGACY).exists()
                                  or Path("init.pj").exists() or config.is_file()):
         raise PjpmError("no project manifest or config.toml found in the current directory")
     return dependencies
 
 
+def validate_dependency(name, spec):
+    if isinstance(spec, str) and spec.strip():
+        return
+    if isinstance(spec, dict) and set(spec) <= {"path", "version"}:
+        path, version = spec.get("path"), spec.get("version", "*")
+        if isinstance(path, str) and path and not Path(path).is_absolute() and isinstance(version, str) and version.strip():
+            return
+    raise PjpmError(f"{name}: expected a nonempty version constraint string or relative path dependency")
+
+
+def library_entry(root, manifest):
+    lib = manifest.get("lib")
+    entry = lib.get("path") if isinstance(lib, dict) else "init.pj"
+    if not isinstance(entry, str) or not entry:
+        raise PjpmError("invalid library entry path")
+    path = Path(entry)
+    if path.is_absolute() or ".." in path.parts or path.suffix != ".pj":
+        raise PjpmError("library entry must be a relative .pj file inside the package")
+    resolved = (root / path).resolve()
+    if not resolved.is_relative_to(root.resolve()) or not resolved.is_file():
+        raise PjpmError(f"missing or unsafe library entry: {entry}")
+    return resolved
+
+
+def dependency_graph_inputs(dependencies):
+    """Expand explicit local libraries; never execute package code here."""
+    remote, local, visiting, versions = {}, {}, {Path.cwd().resolve()}, {}
+    def walk(declared, root, depth):
+        if depth > 64:
+            raise PjpmError("local dependency graph exceeds depth limit")
+        if not isinstance(declared, dict):
+            raise PjpmError("dependencies must be a table")
+        for name, spec in sorted(declared.items()):
+            safe_name(name)
+            validate_dependency(name, spec)
+            if isinstance(spec, dict):
+                folder = (root / spec["path"]).resolve()
+                if folder in visiting:
+                    raise PjpmError(f"local dependency cycle involving {name}")
+                manifest = load_manifest(folder)
+                if manifest["language"] != "payjar" or manifest["kind"] != "library" or manifest["name"] != name:
+                    raise PjpmError(f"{name}: path dependency must name a matching Payjar library")
+                if not version_ok(manifest["version"], spec.get("version", "*")):
+                    raise PjpmError(f"{name}: local version does not satisfy requested version")
+                library_entry(folder, manifest)
+                if name in local:
+                    if local[name] != folder:
+                        raise PjpmError(f"{name}: conflicting local dependency paths")
+                    continue
+                local[name], versions[name] = folder, manifest["version"]
+                visiting.add(folder)
+                walk(manifest["dependencies"], folder, depth + 1)
+                visiting.remove(folder)
+            elif depth == 0 and (root / name / "init.pj").is_file():
+                local[name] = (root / name).resolve()
+            else:
+                remote[name] = f"{remote[name]},{spec}" if name in remote else spec
+    walk(dependencies, Path.cwd(), 0)
+    for name in sorted(set(remote) & set(local)):
+        if name in versions and not version_ok(versions[name], remote[name]):
+            raise PjpmError(f"{name}: local version conflicts with a registry requirement")
+        del remote[name]
+    return remote, local
+
+
 def remote_dependencies(dependencies):
-    """Existing local Payjar package sources take precedence over registry entries."""
-    return {name: requirement for name, requirement in dependencies.items()
-            if not (Path(name) / "init.pj").is_file()}
+    return dependency_graph_inputs(dependencies)[0]
 
 
 def read_lock():
@@ -281,13 +392,32 @@ def read_lock():
     return value
 
 
+def cached_sources_present(root):
+    # A source marker alone is not enough: a deleted package entry must trigger
+    # restoration, even if the cached marker still agrees with the lock.
+    try:
+        for name in (CONFIG, MANIFEST, LEGACY, "init.pj"):
+            if (root / name).is_symlink():
+                return False
+        manifest = load_manifest(root)
+        if manifest["language"] == "payjar":
+            library_entry(root, manifest)
+            return True
+        return True
+    except (PjpmError, OSError, ValueError, TypeError):
+        return False
+
+
 def packages_ready(requirements):
     """No network is needed if the exact dependency set and cached packages match the lock."""
     lock = read_lock()
-    if lock.get("project_dependencies") != requirements:
+    if lock.get("lock_version") != 1 or lock.get("project_dependencies") != requirements:
         return False
     records = lock.get("packages", [])
-    pinned = {item["name"]: item for item in records if isinstance(item, dict) and "name" in item}
+    try:
+        pinned = locked_records()
+    except (PjpmError, TypeError, ValueError):
+        return False
     if any(name not in pinned or not version_ok(pinned[name].get("version", ""), constraint)
            for name, constraint in requirements.items()):
         return False
@@ -299,38 +429,170 @@ def packages_ready(requirements):
             version = safe_version(item["version"])
         except (KeyError, PjpmError, TypeError):
             return False
-        source_file = Path(".pjpm/packages") / name / version / ".pjpm-source.json"
-        if not source_file.is_file():
+        try:
+            source_file = checked_cache_directory(name, version) / ".pjpm-source.json"
+        except PjpmError:
+            return False
+        if source_file.is_symlink() or not source_file.is_file():
             return False
         try:
-            if json.loads(source_file.read_text(encoding="utf-8")) != item:
+            if json.loads(source_file.read_text(encoding="utf-8")) != item or not cached_sources_present(source_file.parent):
                 return False
         except (OSError, ValueError):
             return False
     return True
 
 
+def atomic_write(path, text):
+    """Replace one metadata file atomically, never following an existing link."""
+    path = Path(path)
+    try:
+        existing = path.lstat()
+    except FileNotFoundError:
+        mode = None
+    else:
+        if stat.S_ISLNK(existing.st_mode):
+            raise PjpmError(f"refusing to replace linked metadata: {path}")
+        if not stat.S_ISREG(existing.st_mode):
+            raise PjpmError(f"refusing to replace non-file metadata: {path}")
+        mode = stat.S_IMODE(existing.st_mode) & 0o777
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", newline="\n", prefix=f".{path.name}-",
+            dir=path.parent, delete=False,
+        ) as stream:
+            temp = Path(stream.name)
+            stream.write(text)
+            stream.flush()
+            if mode is not None:
+                temp.chmod(mode)
+            os.fsync(stream.fileno())
+        # Commit point: after successful replacement there is nothing to clean.
+        os.replace(temp, path)
+    except BaseException as error:
+        if temp is not None:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                error.add_note(f"Could not remove temporary metadata {temp}: {cleanup_error}")
+        raise
+
+
+def edit_dependency(text, name, constraint):
+    """Edit a simple dependencies table while preserving other TOML sections."""
+    original = tomllib.loads(text)
+    expected = dict(original.get("dependencies", {}))
+    if constraint is None:
+        expected.pop(name, None)
+    else:
+        expected[name] = constraint
+    lines = text.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    table_start = next((i for i, line in enumerate(lines)
+                        if re.fullmatch(r"\s*\[dependencies\]\s*(?:#.*)?", line.rstrip("\r\n"))), None)
+    if table_start is None:
+        if original.get("dependencies") is not None:
+            raise PjpmError("edit requires a regular [dependencies] table; inline or dotted tables must be edited manually")
+        if lines and not lines[-1].endswith(("\r", "\n")):
+            lines[-1] += newline
+        lines.append(newline + "[dependencies]" + newline)
+        table_start = len(lines) - 1
+    table_end = next((i for i in range(table_start + 1, len(lines))
+                      if lines[i].lstrip().startswith("[")), len(lines))
+    target = None
+    for i in range(table_start + 1, table_end):
+        try:
+            assignment = tomllib.loads(lines[i])
+        except tomllib.TOMLDecodeError:
+            continue
+        if name in assignment:
+            target = i
+            break
+    if name in original.get("dependencies", {}) and target is None:
+        raise PjpmError(f"cannot edit multiline or dotted dependency {name}; edit it manually")
+    if constraint is None:
+        if target is not None:
+            del lines[target]
+    else:
+        assignment = f"{json.dumps(name)} = {json.dumps(constraint, ensure_ascii=False)}{newline}"
+        if target is None:
+            if table_end and not lines[table_end-1].endswith(("\n", "\r")):
+                lines[table_end-1] += newline
+            lines.insert(table_end, assignment)
+        else:
+            lines[target] = assignment
+    result = "".join(lines)
+    intended = dict(original)
+    intended["dependencies"] = expected
+    if tomllib.loads(result) != intended:
+        raise PjpmError("dependency edit would alter unrelated TOML values; edit the manifest manually")
+    return result
+
+
 def add_dependency(name, constraint):
-    path=Path(MANIFEST)
-    if not path.exists(): raise PjpmError("pjpm add requires a v2 pjpackage.toml; run pjpm init first")
-    text=path.read_text()
-    if "[dependencies]" not in text: text=text.rstrip()+"\n\n[dependencies]\n"
-    lines=text.splitlines()
-    start=next(i for i,x in enumerate(lines) if x.strip()=="[dependencies]")
-    end=next((i for i in range(start+1,len(lines)) if re.match(r"\s*\[",lines[i])),len(lines))
-    key=f'{name} = "{constraint}"'
-    for i in range(start+1,end):
-        if re.match(rf"\s*{re.escape(name)}\s*=",lines[i]): lines[i]=key; break
-    else: lines.insert(end,key)
-    path.write_text("\n".join(lines)+"\n")
+    path = Path(MANIFEST)
+    if not path.is_file():
+        raise PjpmError("pjpm add requires a v2 pjpackage.toml; run pjpm init first")
+    atomic_write(path, edit_dependency(path.read_bytes().decode("utf-8"), name, constraint))
 
 def project_root():
     return Path.cwd()
+
+def checked_cache_directory(name, version):
+    """Reject pre-existing symlinks/junctions anywhere in the cache path."""
+    root = Path(".pjpm")
+    dest = root / "packages" / name / version
+    for folder in (root, root / "packages", dest.parent, dest):
+        if folder.is_symlink() or (hasattr(folder, "is_junction") and folder.is_junction()):
+            raise PjpmError(f"unsafe installation directory: {folder}")
+        if folder.exists() and not folder.is_dir():
+            raise PjpmError(f"invalid installation directory: {folder}")
+    return dest
+
+
+def checked_archive_parts(filename):
+    """Use portable paths, rejecting ambiguous Windows and POSIX spellings."""
+    raw = filename.rstrip("/")
+    parts = raw.split("/")
+    reserved = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+    if any(not part or part in (".", "..") or part[-1] in ". "
+           or part.split(".")[0].upper() in reserved
+           or any(c in '\\\\:<>"|?*' or ord(c) < 32 or ord(c) == 127 for c in part)
+           for part in parts):
+        raise PjpmError("registry archive contains an unsafe path")
+    return parts
+
+
+def replace_cached_package(staging, dest):
+    """Keep the previous cache until the staged replacement is in place."""
+    if not dest.exists():
+        staging.rename(dest)
+        return
+    backup_dir = Path(tempfile.mkdtemp(prefix=".pjpm-backup-", dir=dest.parent))
+    backup = backup_dir / "previous"
+    try:
+        dest.rename(backup)
+        try:
+            staging.rename(dest)
+        except BaseException:
+            # If restoration itself fails, leave the original in backup_dir
+            # rather than deleting the only remaining copy.
+            backup.rename(dest)
+            raise
+    except BaseException:
+        if not backup.exists():
+            backup_dir.rmdir()
+        raise
+    else:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+
 
 def install_package(meta, expected_sha256=None):
     name = safe_name(meta["name"])
     version = safe_version(meta["version"])
     path = safe_registry_path(meta.get("path", name))
+    dest = checked_cache_directory(name, version)
     commit = meta.get("commit")
     if commit is not None and not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise PjpmError(f"{name}: expected an immutable commit SHA")
@@ -342,14 +604,13 @@ def install_package(meta, expected_sha256=None):
         raise PjpmError(f"integrity mismatch for {name}@{version}: source archive digest differs from lockfile")
     record = {"name": name, "version": version, "registry": REGISTRY,
               "commit": commit, "path": path, "sha256": digest}
-    dest = Path(".pjpm/packages") / name / version
     marker = dest / ".pjpm-source.json"
-    if dest.is_symlink():
-        raise PjpmError(f"unsafe installation directory: {dest}")
+    if marker.is_symlink():
+        raise PjpmError(f"unsafe installation marker: {marker}")
     if dest.exists() and marker.is_file():
         try:
             current = json.loads(marker.read_text(encoding="utf-8"))
-            if current == record:
+            if current == record and cached_sources_present(dest):
                 print(f"{name} {version} already installed")
                 return record
         except (ValueError, OSError):
@@ -367,14 +628,14 @@ def install_package(meta, expected_sha256=None):
             if len(entries) > 20000 or sum(item.file_size for item in entries) > 512 * 1024 * 1024:
                 raise PjpmError("registry archive exceeds safety limits")
             for item in entries:
-                parts = PurePosixPath(item.filename).parts
-                if item.filename.startswith("/") or ".." in parts:
-                    raise PjpmError("registry archive contains an unsafe path")
-                if len(parts) > len(source_parts) and parts[1:1+len(source_parts)] == source_parts:
+                parts = checked_archive_parts(item.filename)
+                if (item.external_attr >> 16) & 0o170000 == 0o120000:
+                    raise PjpmError("registry archive contains a symbolic link")
+                if prefix is None and len(parts) > len(source_parts) and tuple(parts[1:1+len(source_parts)]) == source_parts:
                     prefix = "/".join(parts[:1+len(source_parts)]) + "/"
-                    break
             if prefix is None:
                 raise PjpmError(f"package directory {path!r} not found at source {ref}")
+            seen_files = set()
             for item in entries:
                 if not item.filename.startswith(prefix):
                     continue
@@ -388,13 +649,20 @@ def install_package(meta, expected_sha256=None):
                     target.mkdir(parents=True, exist_ok=True)
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    with z.open(item) as source, target.open("wb") as output:
+                    key = rel.as_posix().casefold()
+                    if key == ".pjpm-source.json":
+                        raise PjpmError("registry archive contains a reserved installation marker")
+                    if key in seen_files:
+                        raise PjpmError("registry archive contains duplicate file paths")
+                    seen_files.add(key)
+                    with z.open(item) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output)
-        (staging / ".pjpm-source.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-        if dest.exists():
-            shutil.rmtree(dest)
-        staging.rename(dest)
-    except Exception:
+            if not seen_files:
+                raise PjpmError("package archive contains no source files")
+        with (staging / ".pjpm-source.json").open("x", encoding="utf-8") as marker_file:
+            marker_file.write(json.dumps(record, indent=2) + "\n")
+        replace_cached_package(staging, dest)
+    except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     print(f"installed {name} {version} -> {dest}")
@@ -421,32 +689,97 @@ def run_vector(vector, cwd=Path("."), approved=False):
     print("$ "+" ".join(vector))
     return subprocess.run([exe,*vector[1:]],cwd=cwd,check=False).returncode
 
-def cmd_init(args):
-    name=safe_name(args.name or Path.cwd().name)
-    if Path(MANIFEST).exists(): raise PjpmError(f"{MANIFEST} already exists")
-    Path(MANIFEST).write_text(f'''[package]
-schema = 2
-name = "{name}"
+PROJECT_LANGUAGES = ("payjar", "python", "javascript")
+PROJECT_KINDS = ("executable", "library")
+
+
+def project_template(name, language, kind):
+    """Return a manifest and an optional source template without writing files."""
+    safe_name(name)
+    if language not in PROJECT_LANGUAGES or kind not in PROJECT_KINDS:
+        raise PjpmError("unsupported project language or kind")
+    if language == "payjar":
+        if kind == "library":
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                raise PjpmError("Payjar library names must be valid identifiers")
+            entry = "init.pj"
+            source = f"package {name};\n\nfunc hello() -> String {{ return \"Hello from {name}!\"; }}\n"
+        else:
+            entry = "main.pj"
+            source = f'public class main(@self) {{\n    println("Hello from {name}!");\n}}\n'
+        adapter = "payjar"
+    elif language == "python":
+        adapter = "python"
+        entry = "src/main.py" if kind == "executable" else "src/library.py"
+        source = f'print("Hello from {name}!")\n' if kind == "executable" else f'def hello():\n    return "Hello from {name}!"\n'
+    else:
+        adapter = "node"
+        entry = "src/main.mjs" if kind == "executable" else "src/library.mjs"
+        source = f'console.log("Hello from {name}!");\n' if kind == "executable" else f'export function hello() {{ return "Hello from {name}!"; }}\n'
+    manifest = f"""[package]
+name = {json.dumps(name)}
 version = "0.1.0"
 description = ""
-kind = "library"
-language = "python"
+kind = "{kind}"
+language = "{language}"
 
-[runtime]
-adapter = "python"
-entry = "src/main.py"
+"""
+    if kind == "library":
+        manifest += f'[lib]\nname = {json.dumps(name)}\npath = "{entry}"\n'
+    else:
+        manifest += f'[[bin]]\nname = {json.dumps(name)}\npath = "{entry}"\n'
+    manifest += '\n[dependencies]\n\n[build]\nbackend = "interpreter"\n\n[profile.dev]\ndebug = false\n\n[profile.release]\ndebug = false\n'
+    return manifest, entry, source
 
-[dependencies]
-''')
-    print(f"created {MANIFEST}")
+
+def initialize_project(root, name, language, kind, scaffold=False):
+    manifest, entry, source = project_template(name, language, kind)
+    target = root / CONFIG
+    if any((root / name).exists() or (root / name).is_symlink() for name in (CONFIG, MANIFEST, LEGACY)):
+        raise PjpmError("a package manifest already exists; existing projects are not overwritten")
+    source_path = root / entry
+    if scaffold and (source_path.exists() or source_path.is_symlink()):
+        raise PjpmError(f"source already exists: {entry}; use init without --scaffold")
+    # Exclusive creation also rejects dangling links. Never truncate existing files.
+    with target.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(manifest)
+    if scaffold:
+        try:
+            if source_path.parent != root:
+                if source_path.parent.is_symlink():
+                    raise PjpmError("source directory is a symbolic link")
+                source_path.parent.mkdir(exist_ok=True)
+            with source_path.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(source)
+        except Exception:
+            target.unlink()
+            raise
+    print(f"created {CONFIG}" + (f" and {entry}" if scaffold else ""))
+
+
+def cmd_init(args):
+    initialize_project(Path.cwd(), safe_name(args.name or Path.cwd().name),
+                       getattr(args, "language", "payjar"), getattr(args, "kind", "executable"),
+                       getattr(args, "scaffold", False))
+
 
 def cmd_create(args):
-    name=safe_name(args.name); Path(name).mkdir(parents=True,exist_ok=True)
-    old=Path.cwd()
-    os.chdir(name)
-    try: cmd_init(argparse.Namespace(name=name))
-    finally: os.chdir(old)
+    name = safe_name(args.name)
+    language, kind = getattr(args, "language", "payjar"), getattr(args, "kind", "executable")
+    # Validate before creating a directory.
+    project_template(name, language, kind)
+    root = Path(name)
+    try:
+        root.mkdir()
+    except FileExistsError as error:
+        raise PjpmError(f"project directory already exists: {name}; use pjpm init inside it") from error
+    try:
+        initialize_project(root, name, language, kind, True)
+    except Exception:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
     print(f"created project ./{name}")
+
 
 def resolve_graph(root_dependencies, locked=None):
     """Choose compatible releases with backtracking, then return dependencies first."""
@@ -523,6 +856,65 @@ def resolve_graph(root_dependencies, locked=None):
         raise PjpmError("; ".join(dict.fromkeys(errors[-6:])) if errors else "unable to resolve dependencies")
     return solution
 
+def locked_records():
+    records = read_lock().get("packages", [])
+    result = {}
+    for item in records:
+        if not isinstance(item, dict):
+            raise PjpmError("invalid package record in lockfile")
+        name, version = item.get("name"), item.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            raise PjpmError("invalid locked name or version")
+        safe_name(name)
+        safe_version(version)
+        if name in result:
+            raise PjpmError(f"duplicate locked package: {name}")
+        if item.get("registry") not in (None, REGISTRY):
+            raise PjpmError(f"{name}: lockfile registry differs from PJPM_REGISTRY")
+        result[name] = item
+    return result
+
+
+def install_graph(roots, locked):
+    """Resolve first, preserve pinned digests, and only then install sources."""
+    graph = resolve_graph(roots, locked=locked)
+    records = []
+    for meta in graph:
+        name = meta["name"]
+        old = locked.get(name, {})
+        expected = None
+        if old.get("version") == meta["version"]:
+            if old.get("commit") != meta.get("commit") or old.get("path", name) != meta.get("path", name):
+                raise PjpmError(f"{name}: release source changed since locking; run pjpm update to choose a new release")
+            expected = old.get("sha256")
+        records.append(install_package(meta, expected_sha256=expected))
+    return records
+
+
+def change_dependency(name, constraint, approve_build=False):
+    manifest = load_manifest()
+    path = Path(CONFIG) if manifest["format"] == "config" else Path(MANIFEST)
+    if not path.is_file() or path.is_symlink():
+        raise PjpmError("pjpm requires a v2 project manifest; run pjpm init first")
+    if manifest["format"] not in ("v2", "config"):
+        raise PjpmError("pjpm requires a project config.toml or legacy v2 manifest; run pjpm init first")
+    if constraint is None and name not in manifest["dependencies"]:
+        raise PjpmError(f"{name} is not a dependency in {MANIFEST}")
+    # Preserve the original bytes (including CRLF) if committing the lock fails.
+    old_text = path.read_bytes().decode("utf-8")
+    new_text = edit_dependency(old_text, name, constraint)
+    roots = remote_dependencies(project_dependencies(tomllib.loads(new_text)["dependencies"]))
+    # Keep unrelated locked releases and preserve a removed package if another
+    # dependency still needs it. Never delete an entire cache directory here.
+    records = install_graph(roots, locked_records())
+    atomic_write(path, new_text)
+    try:
+        lock_write(records, replace_all=True, requirements=roots)
+    except Exception:
+        atomic_write(path, old_text)
+        raise
+    build_dependencies(records, approve_build, foreign_approved=constraint is not None)
+
 
 # Foreign dependencies are managed by their own package managers, not by the
 # Payjar source registry's SemVer solver. Keep a project declaration and an
@@ -537,12 +929,14 @@ FOREIGN_PREFIXES = {"python": "python", "pypi": "python",
 
 
 def foreign_name(name, language):
-    if language == "javascript" and re.fullmatch(r"@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*", name):
+    if language == "javascript" and isinstance(name, str) and re.fullmatch(r"@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*", name):
         return name
     return safe_name(name)
 
 
 def read_foreign(path=FOREIGN_MANIFEST):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise PjpmError(f"unsafe foreign metadata path: {path}")
     if not path.is_file():
         return {}
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -553,7 +947,7 @@ def read_foreign(path=FOREIGN_MANIFEST):
             raise PjpmError(f"invalid foreign import alias: {alias!r}")
         if not isinstance(record, dict) or record.get("language") not in FOREIGN_LANGUAGES:
             raise PjpmError(f"{alias}: unsupported foreign language")
-        foreign_name(record["name"], record["language"])
+        foreign_name(record.get("name"), record["language"])
         if record.get("version") is not None:
             safe_version(record["version"])
         module = record.get("module")
@@ -565,16 +959,7 @@ def read_foreign(path=FOREIGN_MANIFEST):
 
 def write_foreign(path, records):
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp = tempfile.mkstemp(prefix=".foreign-", dir=path.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(records, file, indent=2, sort_keys=True)
-            file.write("\n")
-        os.replace(temp, path)
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-
+    atomic_write(path, json.dumps(records, indent=2, sort_keys=True) + "\n")
 
 def tool_required(executable, instruction):
     found = shutil.which(executable)
@@ -732,14 +1117,29 @@ def install_foreign(records):
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def foreign_ready():
+    records = read_foreign()
+    cached = read_foreign(FOREIGN_INDEX)
+    if cached != records:
+        return False
+    if FOREIGN_ROOT.is_symlink():
+        return False
+    return all((FOREIGN_ROOT / r["language"]).is_dir() and
+               not (FOREIGN_ROOT / r["language"]).is_symlink()
+               for r in records.values())
+
+
+def require_foreign_ready():
+    if not foreign_ready():
+        raise PjpmError("foreign dependency cache is incomplete; run pjpm install explicitly (package managers may execute build code)")
+
+
 def sync_foreign(force=False):
     if not FOREIGN_MANIFEST.exists():
         return
     records = read_foreign()
-    cached = read_foreign(FOREIGN_INDEX)
-    if force or cached != records or any(not (FOREIGN_ROOT / r["language"]).is_dir() for r in records.values()):
+    if force or not foreign_ready():
         write_foreign(FOREIGN_MANIFEST, install_foreign(records))
-
 
 def add_foreign(args, language=None):
     name, language, version = foreign_spec(args.package, language)
@@ -756,33 +1156,29 @@ def add_foreign(args, language=None):
     print(f"installed foreign package {name} [{language}], import {alias};")
 
 
+
 def cmd_add(args):
-    if not any(Path(filename).exists() for filename in (MANIFEST, LEGACY, "init.pj")):
+    if not any(Path(filename).exists() for filename in (CONFIG, MANIFEST, LEGACY, "init.pj")):
         raise PjpmError(
             "pjpm add needs a project manifest in the current directory. "
             "Create a separate project directory, run 'pjpm init' there, "
             f"then run 'pjpm add {args.package}'."
         )
     manifest = load_manifest()
-    if manifest["format"] != "v2":
-        raise PjpmError("pjpm add requires a v2 pjpackage.toml; run pjpm init first")
+    if manifest["format"] not in ("v2", "config"):
+        raise PjpmError("pjpm add requires a project config.toml or v2 manifest; run pjpm init")
     if ":" in args.package:
         return add_foreign(args)
     name, constraint = parse_spec(args.package)
-    # Native packages retain precedence. Only fall back when the registry
-    # positively reports that no package manifest exists, not on network errors.
     try:
-        registry_candidates(name)
+        change_dependency(name, constraint, getattr(args, "approve_build", False))
     except PjpmError as error:
-        if "has no manifest or init.pj" not in str(error):
+        # Never route a missing transitive package or registry transport error
+        # to an unrelated foreign package manager.
+        if f"package {name!r} has no manifest or init.pj" not in str(error):
             raise
         return add_foreign(args)
-    roots = dict(manifest["dependencies"])
-    roots[name] = constraint
-    records = [install_package(meta) for meta in resolve_graph(roots)]
-    add_dependency(name, constraint)
-    lock_write(records, replace_all=True, requirements=remote_dependencies(project_dependencies()))
-    build_dependencies(records, getattr(args, "approve_build", False))
+    print(f"added {name}@{constraint}")
 
 def lock_write(new_records, replace_all=False, requirements=None):
     p = Path(LOCK)
@@ -794,27 +1190,19 @@ def lock_write(new_records, replace_all=False, requirements=None):
     result = {"lock_version": 1, "packages": [current[key] for key in sorted(current)]}
     if requirements is not None:
         result["project_dependencies"] = requirements
-    p.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    atomic_write(p, json.dumps(result, indent=2) + "\n")
 
 
 def cmd_install(args):
-    sync_foreign(force=True)
     roots = remote_dependencies(project_dependencies())
-    existing = read_lock()
-    locked = {item["name"]: item for item in existing.get("packages", [])}
-    graph = resolve_graph(roots, locked=locked)
-    records = []
-    for meta in graph:
-        name = meta["name"]
-        old = locked.get(name, {})
-        expected = None
-        if old.get("version") == meta["version"]:
-            if old.get("commit") != meta.get("commit") or old.get("path", name) != meta.get("path", name):
-                raise PjpmError(f"{name}: release source changed since locking; run pjpm update to choose a new release")
-            expected = old.get("sha256")
-        records.append(install_package(meta, expected_sha256=expected))
+    if getattr(args, "offline", False):
+        return verify_offline(roots, args)
+    runtime_sync = getattr(args, "_runtime_sync", False)
+    if not runtime_sync:
+        sync_foreign(force=True)
+    records = install_graph(roots, locked_records())
     lock_write(records, replace_all=True, requirements=roots)
-    build_dependencies(records, getattr(args, "approve_build", False))
+    build_dependencies(records, getattr(args, "approve_build", False), foreign_approved=not runtime_sync)
     print(f"installed {len(records)} package(s), including transitive dependencies")
 
 
@@ -831,9 +1219,11 @@ def prepare_registry_bridge(root, manifest):
         raise PjpmError("registry runtime directory escapes package cache")
     marker = root / ".pjpm-bridge.json"
     dest = root / ".pjpm-runtime"
+    if marker.is_symlink() or dest.is_symlink():
+        raise PjpmError(f"unsafe registry runtime path: {root}")
     if marker.is_file() and dest.is_dir():
         return
-    module = manifest["runtime"].get("module")
+    module = manifest["runtime"].get("module") or manifest["raw"].get("runtime", {}).get("module")
     stage = Path(tempfile.mkdtemp(prefix=".runtime-", dir=root.parent)).resolve()
     try:
         if language == "python":
@@ -875,12 +1265,17 @@ def prepare_registry_bridge(root, manifest):
         shutil.rmtree(stage, ignore_errors=True)
 
 
-def build_dependencies(records, approved=False):
-    """Prepare foreign packages and optionally build Cargo dependencies."""
+def build_dependencies(records, approved=False, foreign_approved=False):
+    """Only explicit installation commands may execute foreign package builds."""
+    if not approved and not foreign_approved:
+        return
     for record in records:
-        root = Path(".pjpm/packages") / safe_name(record["name"]) / safe_version(record["version"])
+        root = checked_cache_directory(safe_name(record["name"]), safe_version(record["version"]))
+        if (root / "init.pj").is_file() and not approved:
+            continue
         manifest = load_manifest(root)
-        prepare_registry_bridge(root, manifest)
+        if foreign_approved or approved:
+            prepare_registry_bridge(root, manifest)
         if manifest["language"] != "rust" or not approved:
             continue
         build = manifest["build"]
@@ -895,15 +1290,19 @@ def build_dependencies(records, approved=False):
 
 
 def cmd_sync(args):
-    """Fast runtime sync: install only when declared dependencies or cached sources changed."""
-    sync_foreign()
+    """Sync native sources; never implicitly execute foreign package builds."""
+    require_foreign_ready()
     roots = remote_dependencies(project_dependencies())
+    if getattr(args, "offline", False):
+        return verify_offline(roots, args)
     if not roots:
         if Path(LOCK).is_file() and read_lock().get("packages"):
             lock_write([], replace_all=True, requirements={})
         return
     if not packages_ready(roots):
-        cmd_install(args)
+        runtime_args = argparse.Namespace(**vars(args))
+        runtime_args._runtime_sync = True
+        cmd_install(runtime_args)
     else:
         build_dependencies(read_lock().get("packages", []), getattr(args, "approve_build", False))
 
@@ -924,33 +1323,66 @@ def cmd_update(args):
         name = safe_name(args.package)
         if name not in roots:
             raise PjpmError(f"{name} is not a registry dependency")
-        locked = {item["name"]: item for item in read_lock().get("packages", [])}
+        locked = locked_records()
         locked.pop(name, None)
-    graph = resolve_graph(roots, locked=locked)
-    records = [install_package(meta) for meta in graph]
+    records = install_graph(roots, locked)
     lock_write(records, replace_all=True, requirements=roots)
-    build_dependencies(records, getattr(args, "approve_build", False))
+    build_dependencies(records, getattr(args, "approve_build", False), foreign_approved=True)
     print(f"updated {len(records)} package(s)")
 
 
 def cmd_remove(args):
-    name=safe_name(args.package)
+    name = safe_name(args.package)
     foreign = read_foreign()
     if name in foreign:
         del foreign[name]
         write_foreign(FOREIGN_MANIFEST, install_foreign(foreign))
         print(f"removed foreign package {name}")
         return
-    m=load_manifest()
-    if name not in m["dependencies"]: raise PjpmError(f"{name} is not a dependency")
-    text=Path(MANIFEST).read_text()
-    text=re.sub(rf"(?m)^\s*{re.escape(name)}\s*=.*\n?","",text)
-    Path(MANIFEST).write_text(text)
-    shutil.rmtree(Path(".pjpm/packages")/name,ignore_errors=True)
-    p=Path(LOCK)
-    if p.exists():
-        d=json.loads(p.read_text()); d["packages"]=[x for x in d.get("packages",[]) if x["name"]!=name]; p.write_text(json.dumps(d,indent=2)+"\n")
-    print(f"removed {name}")
+    change_dependency(name, None)
+    print(f"removed {name} from project dependencies; cached sources retained")
+
+
+def offline_status():
+    declarations = project_dependencies()
+    remote, local = dependency_graph_inputs(declarations)
+    lock = read_lock()
+    records = lock.get("packages", [])
+    ready = (packages_ready(remote) if remote else not records) and foreign_ready()
+    return {
+        "project": Path.cwd().name,
+        "ready": ready,
+        "declared": dict(sorted(declarations.items())),
+        "local": sorted(local),
+        "locked": records,
+        "foreign": read_foreign(),
+    }
+
+
+def verify_offline(roots, args):
+    if getattr(args, "approve_build", False):
+        raise PjpmError("--offline cannot be combined with --approve-build")
+    state = offline_status()
+    if not state["ready"]:
+        raise PjpmError("offline cache or lock is incomplete; run pjpm sync online first")
+    print(f"offline: {len(state['locked'])} locked package(s) ready; no network or builds")
+
+
+def cmd_status(args):
+    state = offline_status()
+    if args.json:
+        print(json.dumps(state, indent=2))
+    else:
+        print(f"Project: {state['project']}")
+        print("Dependencies: " + ("ready (offline)" if state["ready"] else "sync required"))
+        for name, constraint in state["declared"].items():
+            rendered = constraint.get("path") if isinstance(constraint, dict) else constraint
+            print(f"  {name}  {rendered}" + (" (local)" if name in state["local"] else ""))
+        print(f"Locked packages: {len(state['locked'])}")
+        print(f"Foreign packages: {len(state['foreign'])}")
+    if args.check and not state["ready"]:
+        raise PjpmError("dependency state is not ready")
+
 
 def cmd_list(args):
     base=Path(".pjpm/packages")
@@ -994,7 +1426,9 @@ def cmd_info(args):
 
 def cmd_build(args):
     m=load_manifest(); b=m["build"]; adapter=b.get("adapter",m["language"])
-    if adapter=="custom":
+    if adapter in ("payjar", "pj"):
+        vector=[shutil.which("PJC") or shutil.which("Payjar") or "PJC", "build"]
+    elif adapter=="custom":
         vector=b.get("command")
     elif adapter in ("cargo", "rust"):
         vector=["cargo", *b.get("args", ["build", "--release"])]
@@ -1008,7 +1442,10 @@ def cmd_build(args):
 
 def cmd_run(args):
     m=load_manifest(); r=m["runtime"]; adapter=r.get("adapter",m["language"]); entry=r.get("entry")
-    if adapter=="custom": vector=r.get("command")
+    if adapter in ("payjar", "pj"):
+        executable = shutil.which("PJC") or shutil.which("Payjar") or "PJC"
+        vector = [executable, "run", *args.args]
+    elif adapter=="custom": vector=r.get("command")
     else: vector=command_for(adapter,entry,args.args)
     code=run_vector(vector)
     if code: raise PjpmError(f"program exited with code {code}")
@@ -1027,28 +1464,231 @@ def cmd_pack(args):
     digest=hashlib.sha256(out.read_bytes()).hexdigest()
     print(f"created {out} sha256:{digest}")
 
-def main():
-    ap=argparse.ArgumentParser(prog="pjpm",description="Payjar universal package manager")
-    ap.add_argument("--version",action="version",version=f"pjpm {VERSION}")
-    sub=ap.add_subparsers(dest="cmd",required=True)
-    p=sub.add_parser("init"); p.add_argument("name",nargs="?"); p.set_defaults(fn=cmd_init)
-    p=sub.add_parser("create"); p.add_argument("name"); p.set_defaults(fn=cmd_create)
-    p=sub.add_parser("add"); p.add_argument("package"); p.add_argument("--as", dest="alias"); p.add_argument("--module"); p.add_argument("--approve-build",action="store_true",help="Allow Cargo dependencies to execute build code"); p.set_defaults(fn=cmd_add)
-    p=sub.add_parser("install"); p.add_argument("--approve-build",action="store_true",help="Allow Cargo dependencies to execute build code"); p.set_defaults(fn=cmd_install)
-    p=sub.add_parser("sync"); p.add_argument("--approve-build",action="store_true",help="Allow Cargo dependencies to execute build code"); p.set_defaults(fn=cmd_sync)
-    p=sub.add_parser("update"); p.add_argument("package",nargs="?"); p.add_argument("--approve-build",action="store_true"); p.set_defaults(fn=cmd_update)
-    p=sub.add_parser("remove"); p.add_argument("package"); p.set_defaults(fn=cmd_remove)
-    p=sub.add_parser("uninstall"); p.add_argument("package"); p.set_defaults(fn=cmd_remove)
-    p=sub.add_parser("list"); p.set_defaults(fn=cmd_list)
-    p=sub.add_parser("search"); p.add_argument("query"); p.set_defaults(fn=cmd_search)
-    p=sub.add_parser("info"); p.add_argument("package"); p.set_defaults(fn=cmd_info)
-    p=sub.add_parser("build"); p.add_argument("--approve-build",action="store_true"); p.set_defaults(fn=cmd_build)
-    p=sub.add_parser("run"); p.add_argument("args",nargs=argparse.REMAINDER); p.set_defaults(fn=cmd_run)
-    p=sub.add_parser("doctor"); p.set_defaults(fn=cmd_doctor)
-    p=sub.add_parser("pack"); p.set_defaults(fn=cmd_pack)
-    args=ap.parse_args()
-    try: args.fn(args)
-    except (PjpmError,OSError,ValueError) as e: print(f"pjpm: error: {e}",file=sys.stderr); return 1
+# The bundle is a source snapshot, not an installer or executable archive.
+WORKSPACE_MAX_FILES = 512
+WORKSPACE_MAX_BYTES = 8 * 1024 * 1024
+WORKSPACE_MAX_SOURCE = 1024 * 1024
+WORKSPACE_SKIP = {".git", ".pjpm", "target", "node_modules", "__pycache__", "dist", "build"}
+
+
+def workspace_path(value):
+    if not isinstance(value, str) or not value or "\\" in value or ":" in value:
+        raise PjpmError(f"invalid workspace path: {value!r}")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value) or any(
+        part in ("", ".", "..") for part in value.split("/")
+    ):
+        raise PjpmError(f"invalid workspace path: {value!r}")
+    return value
+
+
+def workspace_sources(root):
+    """Enumerate regular .pj files, without following symbolic links."""
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        folder = Path(directory)
+        dirs[:] = sorted(name for name in dirs
+                         if not name.startswith(".") and name not in WORKSPACE_SKIP
+                         and not (folder / name).is_symlink())
+        for name in sorted(names):
+            if name.startswith(".") or not name.endswith(".pj"):
+                continue
+            source = folder / name
+            if source.is_symlink() or not source.is_file():
+                raise PjpmError(f"not a regular Payjar source file: {source}")
+            yield workspace_path(source.relative_to(root).as_posix()), source
+
+
+def locked_workspace_packages(root, lock):
+    """Select exact installed versions. Never invoke a package adapter."""
+    records = lock.get("packages", [])
+    if not records:
+        return
+    if lock.get("lock_version") != 1:
+        raise PjpmError("unsupported pjpm.lock version; run pjpm sync")
+    seen = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise PjpmError("invalid package record in pjpm.lock")
+        name, version = record.get("name"), record.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            raise PjpmError("locked package needs a name and version")
+        safe_name(name)
+        safe_version(version)
+        if name in seen:
+            raise PjpmError(f"duplicate locked package: {name}")
+        seen.add(name)
+        # Match native local-package priority.
+        if (root / name / "init.pj").is_file() and not (root / name).is_symlink():
+            continue
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise PjpmError(f"{name}: portable import requires an identifier package name")
+        installed = root / ".pjpm" / "packages" / name / version
+        for parent in (root / ".pjpm", root / ".pjpm/packages", installed.parent, installed):
+            if parent.is_symlink():
+                raise PjpmError(f"unsafe package cache directory: {parent}")
+        marker = installed / ".pjpm-source.json"
+        if marker.is_symlink() or not marker.is_file():
+            raise PjpmError(f"{name}@{version}: missing source marker; run pjpm sync")
+        if json.loads(marker.read_text(encoding="utf-8")) != record:
+            raise PjpmError(f"{name}@{version}: source marker differs from lock; run pjpm sync")
+        for manifest_file in (CONFIG, MANIFEST, LEGACY, "init.pj"):
+            if (installed / manifest_file).is_symlink():
+                raise PjpmError(f"{name}: unsafe linked package manifest or entry")
+        manifest = load_manifest(installed)
+        if manifest["language"] != "payjar":
+            raise PjpmError(f"{name}@{version}: {manifest['language']} requires a runtime adapter; cannot export as Payjar source")
+        if manifest["format"] in ("v2", "config") and (manifest["name"] != name or manifest["version"] != version):
+            raise PjpmError(f"{name}@{version}: installed manifest does not match lock")
+        library_entry(installed, manifest)
+        yield name, installed
+
+
+def export_workspace(entry):
+    """Export project and locked Payjar sources using the IDE's workspace shape."""
+    entry = workspace_path(entry)
+    root = Path.cwd()
+    files = {}
+    origins = {}
+    total = 0
+
+    def add(path, source):
+        nonlocal total
+        if path in files:
+            if origins[path] == source.resolve():
+                return
+            raise PjpmError(f"workspace path collision: {path}")
+        if len(files) >= WORKSPACE_MAX_FILES:
+            raise PjpmError("workspace exceeds 512 source files")
+        with source.open("rb") as stream:
+            raw = stream.read(WORKSPACE_MAX_SOURCE + 1)
+        if len(raw) > WORKSPACE_MAX_SOURCE:
+            raise PjpmError(f"workspace source exceeds 1 MiB: {path}")
+        total += len(raw)
+        if total > WORKSPACE_MAX_BYTES:
+            raise PjpmError("workspace exceeds 8 MiB of source")
+        files[path] = raw.decode("utf-8")
+        origins[path] = source.resolve()
+
+    for path, source in workspace_sources(root):
+        add(path, source)
+    if entry not in files:
+        raise PjpmError(f"entry is not a regular project .pj source: {entry}")
+    lock = read_lock()
+    if any((root / filename).is_file() for filename in (MANIFEST, LEGACY, "config.toml", "init.pj")):
+        requirements = remote_dependencies(project_dependencies())
+        if requirements and not packages_ready(requirements):
+            raise PjpmError("locked dependencies are not ready; run pjpm sync explicitly first")
+    declared = project_dependencies() if (root / CONFIG).is_file() else {}
+    _, local = dependency_graph_inputs(declared)
+    def add_library(name, installed):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise PjpmError(f"{name}: portable import requires an identifier package name")
+        manifest = load_manifest(installed)
+        library = library_entry(installed, manifest)
+        for path, source in workspace_sources(installed):
+            add(f"{name}/{path}", source)
+        add(f"{name}/init.pj", library)
+
+    for name, installed in sorted(local.items()):
+        add_library(name, installed)
+    if (root / CONFIG).is_file():
+        config = tomllib.loads((root / CONFIG).read_text(encoding="utf-8"))
+        if isinstance(config.get("lib"), dict):
+            name = safe_name(config["lib"].get("name", ""))
+            add(f"{name}/init.pj", library_entry(root, {"lib": config["lib"]}))
+    for name, installed in locked_workspace_packages(root, lock):
+        if name in local:
+            raise PjpmError(f"{name}: local and registry sources conflict")
+        add_library(name, installed)
+    return {"schema": 1, "name": root.name, "entry": entry, "files": dict(sorted(files.items()))}
+
+
+def cmd_export_workspace(args):
+    bundle = export_workspace(args.entry)
+    output = Path(args.output)
+    # Exclusive creation avoids overwriting existing project files or symlinks.
+    with output.open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(bundle, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+    print(f"exported {len(bundle['files'])} Payjar source files -> {output}")
+
+
+def make_parser():
+    ap = argparse.ArgumentParser(
+        prog="pjpm", description="Payjar package manager — projects, dependencies and portable workspaces",
+        epilog="Use pjpm COMMAND --help for examples and options.",
+    )
+    ap.add_argument("--version", action="version", version=f"pjpm {VERSION}")
+    sub = ap.add_subparsers(dest="cmd", metavar="COMMAND")
+
+    def command(name, handler, help_text, **kwargs):
+        parser = sub.add_parser(name, help=help_text, description=help_text, **kwargs)
+        parser.set_defaults(fn=handler)
+        return parser
+
+    def project_options(parser):
+        parser.add_argument("--language", choices=PROJECT_LANGUAGES, default="payjar", help="Project language (default: payjar)")
+        parser.add_argument("--kind", choices=PROJECT_KINDS, default="executable", help="Project kind (default: executable)")
+
+    def build_option(parser):
+        parser.add_argument("--approve-build", action="store_true", help="Explicitly allow dependency build code to execute")
+
+    p = command("init", cmd_init, "Initialize a manifest in the current directory")
+    p.add_argument("name", nargs="?")
+    project_options(p)
+    p.add_argument("--scaffold", action="store_true", help="Also create a starter source file; never overwrite existing files")
+    p = command("create", cmd_create, "Create a new project directory with a starter source file")
+    p.add_argument("name")
+    project_options(p)
+    p = command("add", cmd_add, "Add and install a dependency (NAME[@CONSTRAINT] or registry:NAME)")
+    p.add_argument("package")
+    p.add_argument("--as", dest="alias")
+    p.add_argument("--module")
+    build_option(p)
+    for name, handler, help_text in [
+        ("install", cmd_install, "Resolve and install project dependencies"),
+        ("sync", cmd_sync, "Synchronize dependencies only when required"),
+    ]:
+        p = command(name, handler, help_text)
+        p.add_argument("--offline", action="store_true", help="Check the existing lock and cache without network, writes or builds")
+        build_option(p)
+    p = command("update", cmd_update, "Select newer compatible dependencies")
+    p.add_argument("package", nargs="?")
+    build_option(p)
+    p = command("remove", cmd_remove, "Remove a declared dependency", aliases=["uninstall"])
+    p.add_argument("package")
+    command("list", cmd_list, "List installed package versions")
+    p = command("status", cmd_status, "Inspect declarations, lock and cache without network")
+    p.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    p.add_argument("--check", action="store_true", help="Exit nonzero if dependencies require synchronization")
+    p = command("search", cmd_search, "Search registry packages and versions")
+    p.add_argument("query")
+    p = command("info", cmd_info, "Show details for a registry package release")
+    p.add_argument("package")
+    p = command("build", cmd_build, "Build the current project with explicit approval")
+    build_option(p)
+    p = command("run", cmd_run, "Run the declared project entry")
+    p.add_argument("args", nargs=argparse.REMAINDER)
+    command("doctor", cmd_doctor, "Check available language toolchains")
+    command("pack", cmd_pack, "Create a source archive and print its checksum")
+    p = command("export-workspace", cmd_export_workspace, "Export installed Payjar sources as an offline IDE/SDK workspace")
+    p.add_argument("entry")
+    p.add_argument("-o", "--output", required=True)
+    return ap
+
+
+def main(argv=None):
+    ap = make_parser()
+    args = ap.parse_args(argv)
+    if not hasattr(args, "fn"):
+        ap.print_help()
+        return 0
+    try:
+        args.fn(args)
+    except (PjpmError, OSError, ValueError) as error:
+        print(f"pjpm: error: {error}", file=sys.stderr)
+        return 1
     return 0
 
-if __name__=="__main__": raise SystemExit(main())
+
+if __name__ == "__main__":
+    raise SystemExit(main())

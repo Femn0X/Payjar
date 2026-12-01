@@ -1,4 +1,3 @@
-use std::process;
 use std::collections::HashMap;
 use super::{Token, TokenType};
 use super::ast::{AstNode, NodeType};
@@ -41,8 +40,19 @@ fn check_node_type(expected_type: &str, node: &AstNode) -> bool {
 }
 
 impl Parser {
-    pub fn new(tokens: Vec<Token>) -> Self {
+    pub fn new(mut tokens: Vec<Token>) -> Self {
+        if tokens.last().map(|t| &t.typ) != Some(&TokenType::Eof) {
+            tokens.push(Token::new(TokenType::Eof, ""));
+        }
         Parser { tokens, idx: 0, var_types: HashMap::new() }
+    }
+
+    /// Parse a statement fragment without accepting unmatched closing braces.
+    pub(crate) fn parse_statements(&mut self) -> AstNode {
+        let mut program = AstNode::new(NodeType::MainDef);
+        program.body = self.parse_body();
+        self.eat(TokenType::Eof);
+        program
     }
 
     fn cur(&self) -> &Token {
@@ -64,12 +74,25 @@ impl Parser {
         if self.cur().typ == expected {
             self.advance();
         } else {
-            eprintln!("Syntax Error: expected {:?} but got {:?} ('{}') at index {}",
-                expected, self.cur().typ, self.cur().value, self.idx);
-            process::exit(1);
+            super::sdk::fail(format!("Syntax Error: expected {:?} but got {:?} ('{}') at index {}",
+                expected, self.cur().typ, self.cur().value, self.idx));
         }
     }
     pub fn parse_program(&mut self) -> AstNode {
+        self.parse_declarations(true)
+    }
+
+    /// Parse imported workspace definitions without an executable entry point.
+    pub(crate) fn parse_workspace_library(&mut self) -> AstNode {
+        if self.cur().typ == TokenType::Package {
+            self.advance();
+            self.eat(TokenType::Identifier);
+            self.eat(TokenType::Semicolon);
+        }
+        self.parse_declarations(false)
+    }
+
+    fn parse_declarations(&mut self, require_main: bool) -> AstNode {
         let mut prog = AstNode::new(NodeType::MainDef);
         let mut found_main = false;
         loop {
@@ -99,9 +122,9 @@ impl Parser {
                 TokenType::Public if self.peek(1).typ == TokenType::Class
                     && self.peek(2).typ == TokenType::Main =>
                 {
+                    if !require_main { super::sdk::fail("Import Error: library files cannot declare main".into()); }
                     if found_main {
-                        eprintln!("Syntax Error: only one 'public class main(@self){{...}}' is allowed per file");
-                        process::exit(1);
+                        super::sdk::fail(format!("Syntax Error: only one 'public class main(@self){{...}}' is allowed per file"));
                     }
                     found_main = true;
                     self.advance(); // public
@@ -119,44 +142,45 @@ impl Parser {
                 TokenType::Public => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        eprintln!("Syntax Error: expected 'class' after 'public'"); process::exit(1);
+                        super::sdk::fail(format!("Syntax Error: expected 'class' after 'public'"));
                     }
                     prog.body.push(self.parse_class_definition());
                 }
                 TokenType::Private => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        eprintln!("Syntax Error: expected 'class' after 'private'"); process::exit(1);
+                        super::sdk::fail(format!("Syntax Error: expected 'class' after 'private'"));
                     }
                     let mut c = self.parse_class_definition();
                     c.set_is_private(true);
                     prog.body.push(c);
                 }
                 TokenType::Class => {
-                    eprintln!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'");
-                    process::exit(1);
+                    super::sdk::fail(format!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'"));
                 }
                 _ => {
-                    eprintln!(
+                    super::sdk::fail(format!(
                         "Syntax Error: expected 'import', a top-level 'func'/'class', or 'public class main(@self){{...}}', got {:?} ('{}')",
                         self.cur().typ, self.cur().value
-                    );
-                    process::exit(1);
+                    ));
                 }
             }
         }
-        if !found_main {
-            eprintln!("Syntax Error: no 'public class main(@self){{...}}' entry point found in file");
-            process::exit(1);
+        if require_main && !found_main {
+            super::sdk::fail(format!("Syntax Error: no 'public class main(@self){{...}}' entry point found in file"));
         }
         prog
     }
 
     fn parse_import(&mut self) -> AstNode {
         self.eat(TokenType::Import);
+        let dotted = self.cur().typ == TokenType::Identifier;
         let mut pack = self.cur().value.clone();
+        if !matches!(self.cur().typ, TokenType::Identifier | TokenType::StringLiteral) {
+            super::sdk::fail("Syntax Error: expected package name or quoted import path".into());
+        }
         self.advance();
-        while self.cur().typ == TokenType::Dot {
+        while dotted && self.cur().typ == TokenType::Dot {
             self.advance();
             pack.push('.');
             pack.push_str(&self.cur().value);
@@ -165,7 +189,7 @@ impl Parser {
         let alias = if self.cur().typ == TokenType::As {
             self.eat(TokenType::As);
             let a = self.cur().value.clone();
-            self.advance();
+            self.eat(TokenType::Identifier);
             Some(a)
         } else {
             None
@@ -194,27 +218,25 @@ impl Parser {
                 TokenType::Public => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        eprintln!("Package Error: expected 'class' after 'public'"); process::exit(1);
+                        super::sdk::fail(format!("Package Error: expected 'class' after 'public'"));
                     }
                     pkg.body.push(self.parse_class_definition());
                 }
                 TokenType::Private => {
                     self.advance();
                     if self.cur().typ != TokenType::Class {
-                        eprintln!("Package Error: expected 'class' after 'private'"); process::exit(1);
+                        super::sdk::fail(format!("Package Error: expected 'class' after 'private'"));
                     }
                     let mut c = self.parse_class_definition();
                     c.set_is_private(true);
                     pkg.body.push(c);
                 }
                 TokenType::Class => {
-                    eprintln!("Package Error: class declarations must start with 'public' or 'private', got bare 'class'");
-                    process::exit(1);
+                    super::sdk::fail(format!("Package Error: class declarations must start with 'public' or 'private', got bare 'class'"));
                 }
                 _ => {
-                    eprintln!("Package Error: only func/class definitions allowed in package, got '{}'",
-                        self.cur().value);
-                    process::exit(1);
+                    super::sdk::fail(format!("Package Error: only func/class definitions allowed in package, got '{}'",
+                        self.cur().value));
                 }
             }
         }
@@ -313,11 +335,10 @@ impl Parser {
                 TokenType::Public => { self.advance(); false }
                 TokenType::Private => { self.advance(); true }
                 _ => {
-                    eprintln!(
+                    super::sdk::fail(format!(
                         "Syntax Error: class members must start with 'public' or 'private', got '{}'",
                         self.cur().value
-                    );
-                    process::exit(1);
+                    ));
                 }
             };
             match self.cur().typ {
@@ -355,14 +376,12 @@ impl Parser {
                     method.set_is_async(true);
                     method.set_is_private(is_private);
                     if method.name.as_deref() == Some("init") {
-                        eprintln!("Syntax Error: constructor 'init' cannot be async");
-                        process::exit(1);
+                        super::sdk::fail(format!("Syntax Error: constructor 'init' cannot be async"));
                     }
                     n.methods.push(method);
                 }
                 _ => {
-                    eprintln!("Syntax Error: unexpected token in class body: '{}'", self.cur().value);
-                    process::exit(1);
+                    super::sdk::fail(format!("Syntax Error: unexpected token in class body: '{}'", self.cur().value));
                 }
             }
         }
@@ -371,13 +390,14 @@ impl Parser {
     }
 
     fn parse_primary(&mut self) -> AstNode {
+        let _depth = super::sdk::enter_depth();
         let cur_typ = self.cur().typ.clone();
         let cur_val = self.cur().value.clone();
 
         match cur_typ {
             TokenType::Number => {
                 let mut n = AstNode::new(NodeType::Int);
-                n.int_val = cur_val.parse().unwrap_or(0);
+                n.int_val = cur_val.parse().unwrap_or_else(|_| super::sdk::fail(format!("Integer literal out of range: {cur_val}")));
                 self.advance();
                 n
             }
@@ -424,6 +444,9 @@ impl Parser {
                         i += 2;
                         let vstart = i;
                         while i < len && chars[i] != '}' { i += 1; }
+                        if i == len {
+                            super::sdk::fail("Syntax Error: unterminated template interpolation".into());
+                        }
                         let varexpr: String = chars[vstart..i].iter().collect();
                         i += 1;
                         let part_node = if let Some(dot_pos) = varexpr.find('.') {
@@ -554,7 +577,10 @@ impl Parser {
                 self.advance();
                 let mut node = AstNode::new(NodeType::VarAccess);
                 node.name = Some("self".to_string());
+                let mut chain = 0;
                 while self.cur().typ == TokenType::Dot {
+                    chain += 1;
+                    super::sdk::check_chain(chain);
                     self.advance();
                     let member = self.cur().value.clone();
                     self.eat(TokenType::Identifier);
@@ -608,7 +634,10 @@ impl Parser {
                     }
                     self.eat(TokenType::RParen);
                     let mut result = n;
+                    let mut chain = 0;
                     while self.cur().typ == TokenType::Dot {
+                        chain += 1;
+                        super::sdk::check_chain(chain);
                         self.advance();
                         let member = self.cur().value.clone();
                         self.eat(TokenType::Identifier);
@@ -634,7 +663,10 @@ impl Parser {
                 if self.cur().typ == TokenType::Dot {
                     let mut obj = AstNode::new(NodeType::VarAccess);
                     obj.name = Some(name);
+                    let mut chain = 0;
                     while self.cur().typ == TokenType::Dot {
+                        chain += 1;
+                        super::sdk::check_chain(chain);
                         self.advance();
                         let member = self.cur().value.clone();
                         self.eat(TokenType::Identifier);
@@ -658,15 +690,21 @@ impl Parser {
                     return obj;
                 }
                 if self.cur().typ == TokenType::LBrack {
-                    self.advance();
-                    let idx = self.parse_expression();
-                    self.eat(TokenType::RBrack);
                     let mut arr = AstNode::new(NodeType::VarAccess);
                     arr.name = Some(name);
-                    let mut n = AstNode::new(NodeType::Index);
-                    n.left = Some(Box::new(arr));
-                    n.right = Some(Box::new(idx));
-                    return n;
+                    let mut chain = 0;
+                    while self.cur().typ == TokenType::LBrack {
+                        chain += 1;
+                        super::sdk::check_chain(chain);
+                        self.advance();
+                        let idx = self.parse_expression();
+                        self.eat(TokenType::RBrack);
+                        let mut n = AstNode::new(NodeType::Index);
+                        n.left = Some(Box::new(arr));
+                        n.right = Some(Box::new(idx));
+                        arr = n;
+                    }
+                    return arr;
                 }
                 let mut n = AstNode::new(NodeType::VarAccess);
                 n.name = Some(name);
@@ -680,8 +718,7 @@ impl Parser {
                     match self.cur().typ {
                         TokenType::Identifier | TokenType::StringLiteral => { self.advance(); }
                         _ => {
-                            eprintln!("Syntax Error: dict key must be identifier or string, got '{:?}'", self.cur().typ);
-                            process::exit(1);
+                            super::sdk::fail(format!("Syntax Error: dict key must be identifier or string, got '{:?}'", self.cur().typ));
                         }
                     }
                     self.eat(TokenType::Colon);
@@ -696,9 +733,8 @@ impl Parser {
                 n
             }
             _ => {
-                eprintln!("Syntax Error: unexpected token in expression: {:?} ('{}')",
-                    cur_typ, cur_val);
-                process::exit(1);
+                super::sdk::fail(format!("Syntax Error: unexpected token in expression: {:?} ('{}')",
+                    cur_typ, cur_val));
             }
         }
     }
@@ -709,9 +745,12 @@ impl Parser {
 
     fn parse_term(&mut self) -> AstNode {
         let mut left = self.parse_factor();
+        let mut chain = 0;
         while matches!(self.cur().typ,
             TokenType::Multiply | TokenType::Divide | TokenType::Modulo)
         {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::BinaryOp);
@@ -725,7 +764,10 @@ impl Parser {
 
     fn parse_additive(&mut self) -> AstNode {
         let mut left = self.parse_term();
+        let mut chain = 0;
         while matches!(self.cur().typ, TokenType::Plus | TokenType::Minus) {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::BinaryOp);
@@ -739,12 +781,15 @@ impl Parser {
 
     fn parse_comparison(&mut self) -> AstNode {
         let mut left = self.parse_additive();
+        let mut chain = 0;
         while matches!(self.cur().typ,
             TokenType::EqualEqual | TokenType::NotEqual |
             TokenType::LessThan | TokenType::GreaterThan |
             TokenType::LessEqual | TokenType::GreaterEqual |
             TokenType::Caret | TokenType::Line)
         {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::BinaryOp);
@@ -758,7 +803,10 @@ impl Parser {
 
     fn parse_expression(&mut self) -> AstNode {
         let mut left = self.parse_comparison();
+        let mut chain = 0;
         while self.cur().typ == TokenType::And || self.cur().typ == TokenType::Or {
+            chain += 1;
+            super::sdk::check_chain(chain);
             let op = self.cur().value.clone();
             self.advance();
             let mut n = AstNode::new(NodeType::LogicalOp);
@@ -771,61 +819,27 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> String {
-        let mut re = String::new();
-        match self.cur().typ {
-            TokenType::Array => {
-                re += "Array";
-                self.eat(TokenType::Array);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
+        let token = self.cur();
+        let mut name = match token.typ {
+            TokenType::Array => "Array".to_owned(),
+            TokenType::Float => "Float".to_owned(),
+            TokenType::Int => "Int".to_owned(),
+            TokenType::Str => "Str".to_owned(),
+            TokenType::Null => "Null".to_owned(),
+            TokenType::ComplexType => "Complex".to_owned(),
+            TokenType::Identifier => token.value.clone(),
+            _ => super::sdk::fail(format!("TypeError: {:?} is not a valid type", token.value)),
+        };
+        let is_null = token.typ == TokenType::Null;
+        self.advance();
+        while self.cur().typ == TokenType::Multiply {
+            if is_null {
+                super::sdk::fail("TypeError: Null cannot be a pointer type".into());
             }
-            TokenType::Float => {
-                re += "Float";
-                self.eat(TokenType::Float);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            TokenType::Int => {
-                re += "Int";
-                self.eat(TokenType::Int);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            TokenType::Str => {
-                re += "Str";
-                self.eat(TokenType::Str);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            TokenType::Null => {
-                re += "Null";
-                self.eat(TokenType::Null);
-                if self.cur().typ == TokenType::Multiply {
-                    eprintln!("TypeError: Null cannot be a pointer type"); process::exit(1);
-                }
-            }
-            
-            TokenType::ComplexType => {
-                re += "Complex";
-                self.eat(TokenType::ComplexType);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            // Bugfix: a type annotation naming anything other than the
-            // handful of builtins above -- including `Any` (which
-            // `check_node_type` already special-cased, expecting this to be
-            // reachable) and any user class or enum name (`Color`,
-            // `BankAccount`, ...) -- used to fall into the `_` arm below and
-            // hard-exit with "TypeError: ... is not a valid type" before the
-            // program ever ran. Any identifier is now accepted as a type
-            // name; `check_node_type` already treats non-builtin type names
-            // permissively (custom types are checked at runtime instead).
-            TokenType::Identifier => {
-                re += &self.cur().value.clone();
-                self.eat(TokenType::Identifier);
-                while self.cur().typ == TokenType::Multiply { self.advance(); re += "*"; }
-            }
-            _ => {
-                eprintln!("TypeError: {:?} is not a valid type", self.cur().value);
-                process::exit(1);
-            }
+            self.advance();
+            name.push('*');
         }
-        re
+        name
     }
 
     fn parse_var_decl(&mut self) -> AstNode {
@@ -839,8 +853,7 @@ impl Parser {
         let val = self.parse_expression();
 
         if !check_node_type(&var_type, &val) {
-            eprintln!("TypeError: Variable '{}' declared as '{}' but assigned incompatible expression", name, var_type);
-            process::exit(1);
+            super::sdk::fail(format!("TypeError: Variable '{}' declared as '{}' but assigned incompatible expression", name, var_type));
         }
 
         let declared_depth = var_type.chars().filter(|&c| c == '*').count();
@@ -848,8 +861,7 @@ impl Parser {
         if var_type == "Array" && !is_dict_node && matches!(val.typ, NodeType::Array | NodeType::Generic) {
             // plain Array — ok
         } else if var_type == "Array" && !is_dict_node && !matches!(val.typ, NodeType::Array | NodeType::Generic) {
-            eprintln!("TypeError: '{}' declared as 'Array' but assigned a non-collection", name);
-            process::exit(1);
+            super::sdk::fail(format!("TypeError: '{}' declared as 'Array' but assigned a non-collection", name));
         } else if !is_dict_node {
             fn list_depth(node: &AstNode) -> usize {
                 if !matches!(node.typ, NodeType::Array | NodeType::Generic) { return 0; }
@@ -857,21 +869,18 @@ impl Parser {
             }
             let actual_depth = list_depth(&val);
             if declared_depth > 0 && actual_depth == 0 {
-                eprintln!("TypeError: '{}' declared as pointer type '{}' but assigned a non-list value", name, var_type);
-                process::exit(1);
+                super::sdk::fail(format!("TypeError: '{}' declared as pointer type '{}' but assigned a non-list value", name, var_type));
             }
             if declared_depth == 0 && actual_depth > 0 {
                 let stars: String = "*".repeat(actual_depth);
-                eprintln!("TypeError: '{}' declared as '{}' but assigned a depth-{} list — did you mean '{}{}'?",
-                    name, var_type, actual_depth, var_type, stars);
-                process::exit(1);
+                super::sdk::fail(format!("TypeError: '{}' declared as '{}' but assigned a depth-{} list — did you mean '{}{}'?",
+                    name, var_type, actual_depth, var_type, stars));
             }
             if declared_depth > 0 && actual_depth > 0 && declared_depth != actual_depth {
                 let stars: String = "*".repeat(actual_depth);
-                eprintln!("TypeError: '{}' declared as '{}' (depth {}) but list has depth {} — did you mean '{}{}'?",
+                super::sdk::fail(format!("TypeError: '{}' declared as '{}' (depth {}) but list has depth {} — did you mean '{}{}'?",
                     name, var_type, declared_depth, actual_depth,
-                    var_type.trim_end_matches('*'), stars);
-                process::exit(1);
+                    var_type.trim_end_matches('*'), stars));
             }
         }
         self.eat(TokenType::Semicolon);
@@ -892,8 +901,7 @@ impl Parser {
 
         if let Some(expected_type) = self.var_types.get(&name).cloned() {
             if !check_node_type(&expected_type, &val) {
-                eprintln!("TypeError: Cannot assign expression to variable '{}' of type '{}'", name, expected_type);
-                process::exit(1);
+                super::sdk::fail(format!("TypeError: Cannot assign expression to variable '{}' of type '{}'", name, expected_type));
             }
         }
 
@@ -1011,14 +1019,14 @@ impl Parser {
                 return n;
             }
         }
-        eprintln!("Syntax Error: invalid for-loop post-step"); process::exit(1);
+        super::sdk::fail(format!("Syntax Error: invalid for-loop post-step"));
     }
 
     fn parse_for(&mut self) -> AstNode {
         self.eat(TokenType::For);
         self.eat(TokenType::LParen);
         if !matches!(self.cur().typ, TokenType::Let | TokenType::Const) {
-            eprintln!("Syntax Error: for loop expects variable declaration"); process::exit(1);
+            super::sdk::fail(format!("Syntax Error: for loop expects variable declaration"));
         }
         self.advance();
         let var_name = self.cur().value.clone();
@@ -1093,6 +1101,7 @@ impl Parser {
     }
 
     fn parse_statement(&mut self) -> AstNode {
+        let _depth = super::sdk::enter_depth();
         let cur_typ = self.cur().typ.clone();
         match cur_typ {
             TokenType::Print => self.parse_print(),
@@ -1118,7 +1127,7 @@ impl Parser {
             TokenType::Public => {
                 self.advance();
                 if self.cur().typ == TokenType::Class { return self.parse_class_definition(); }
-                eprintln!("Syntax Error: expected 'class' after 'public'"); process::exit(1);
+                super::sdk::fail(format!("Syntax Error: expected 'class' after 'public'"));
             }
             TokenType::Private => {
                 self.advance();
@@ -1127,11 +1136,10 @@ impl Parser {
                     c.set_is_private(true);
                     return c;
                 }
-                eprintln!("Syntax Error: expected 'class' after 'private'"); process::exit(1);
+                super::sdk::fail(format!("Syntax Error: expected 'class' after 'private'"));
             }
             TokenType::Class => {
-                eprintln!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'");
-                process::exit(1);
+                super::sdk::fail(format!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'"));
             }
             TokenType::If => self.parse_if(),
             TokenType::While => self.parse_while(),
@@ -1194,7 +1202,10 @@ impl Parser {
                         self.advance();
                         let mut obj = AstNode::new(NodeType::VarAccess);
                         obj.name = Some(obj_name);
+                        let mut chain = 0;
                         while self.cur().typ == TokenType::Dot {
+                            chain += 1;
+                            super::sdk::check_chain(chain);
                             self.advance();
                             let member = self.cur().value.clone();
                             self.eat(TokenType::Identifier);
@@ -1236,9 +1247,8 @@ impl Parser {
                         return e;
                     }
                 }
-                eprintln!("Syntax Error: unexpected token '{:?}' ('{}') in statement",
-                    self.cur().typ, self.cur().value);
-                process::exit(1);
+                super::sdk::fail(format!("Syntax Error: unexpected token '{:?}' ('{}') in statement",
+                    self.cur().typ, self.cur().value));
             }
         }
     }

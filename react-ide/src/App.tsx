@@ -99,7 +99,7 @@ export default function App() {
   }
 
   function exportWorkspace() {
-    const blob = new Blob([JSON.stringify({ name: 'Payjar workspace', files }, null, 2)], { type: 'application/json' })
+    const blob = new Blob([JSON.stringify({ schema: 1, name: 'Payjar workspace', entry: activePath, files }, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
     anchor.href = url
@@ -126,17 +126,31 @@ export default function App() {
   function importWorkspace(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     if (!file) return
+    if (file.size > 52 * 1024 * 1024) {
+      setNotice('Workspace bundle exceeds size limit')
+      event.target.value = ''
+      return
+    }
     file.text().then(text => {
       try {
         const parsed = JSON.parse(text)
         if (!parsed.files || typeof parsed.files !== 'object' || Array.isArray(parsed.files)) throw new Error('Invalid workspace')
-        const safeFiles: WorkspaceFiles = {}
+        if (parsed.schema !== undefined && parsed.schema !== 1) throw new Error('Unsupported workspace schema')
+        const safeFiles: WorkspaceFiles = Object.create(null)
+        const encoder = new TextEncoder()
+        let total = 0
         for (const [path, content] of Object.entries(parsed.files)) {
-          if (typeof content === 'string' && path && !path.split('/').some((part: string) => part === '..' || part === '')) safeFiles[path] = content
+          if (typeof content !== 'string' || /[\\\\:\x00-\x1f\x7f]/.test(path) || path.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Invalid workspace source')
+          const size = encoder.encode(content).length
+          total += size
+          if (size > 1024 * 1024 || total > 8 * 1024 * 1024 || Object.keys(safeFiles).length >= 512) throw new Error('Workspace limits exceeded')
+          safeFiles[path] = content
         }
         if (!Object.keys(safeFiles).length) throw new Error('No valid files found')
+        const entry = parsed.entry === undefined ? Object.keys(safeFiles)[0] : parsed.entry
+        if (typeof entry !== 'string' || !Object.hasOwn(safeFiles, entry)) throw new Error('Invalid workspace entry')
         setFiles(safeFiles)
-        setActivePath(Object.keys(safeFiles)[0])
+        setActivePath(entry)
         setNotice('Workspace imported')
       } catch {
         setNotice('Could not import workspace JSON')
@@ -189,7 +203,7 @@ export default function App() {
         <header className="toolbar">
           <div className="breadcrumbs"><span>Payjar</span><span className="crumb-separator">/</span><strong>{activePath || 'No file selected'}</strong></div>
           <div className="toolbar-actions">
-            <span className="runtime-pill"><span className="connection-dot" /> In-browser runtime</span>
+            <span className="runtime-pill"><span className="connection-dot" /> Rust WASM runtime</span>
             <button className="secondary-button" onClick={() => downloadFile()} disabled={!activePath}>Export file</button>
             <button className="primary-button" onClick={() => window.dispatchEvent(new CustomEvent('payjar:run'))} disabled={!activePath}><span>▶</span> Run</button>
           </div>

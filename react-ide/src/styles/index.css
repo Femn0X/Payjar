@@ -140,3 +140,6 @@ kbd { padding: 2px 5px; border: 1px solid #303444; border-radius: 4px; backgroun
   .status-left span:last-child { max-width: 100px; }
   .status-right { display: none; }
 }
+
+.program-input { display: flex; align-items: center; gap: 10px; padding: 6px 15px; color: #a4a8ba; font-size: 11px; border-bottom: 1px solid #242735; }
+.program-input textarea { flex: 1; min-width: 0; resize: vertical; max-height: 65px; background: #171a24; color: #e5e7eb; border: 1px solid #343849; border-radius: 4px; padding: 4px 6px; font: 12px monospace; }

@@ -2,32 +2,57 @@
 name = "Payjar"
 version = "1.5.0"
 edition = "2024"
+license = "MIT"
+description = "Payjar programming language and shared interpreter SDK"
+repository = "https://github.com/Femn0X/Payjar"
+
+[lib]
+name = "payjar"
+path = "src/lib.rs"
 
 [[bin]]
 name = "Payjar"
 path = "src/main.rs"
+required-features = ["native-cli"]
+
+[features]
+default = ["native-cli"]
+native-cli = ["foreign-runtime", "native-host", "desktop", "database", "network", "native-random"]
+native-host = ["dep:toml"]
+foreign-runtime = ["native-host", "dep:tempfile"]
+desktop = ["dep:eframe", "dep:egui", "dep:rfd"]
+database = ["dep:rusqlite"]
+network = ["dep:rustls", "dep:rustls-native-certs", "dep:url"]
+native-random = ["dep:getrandom"]
 
 [dependencies]
-eframe     = "0.27"
-egui       = "0.27"
-rfd        = "0.14"
-rusqlite   = { version = "0.31", features = ["bundled"] }
 regex      = "1"
 serde_json = "1"
-tempfile   = "3"
 sha2       = "0.10"
 md-5       = "0.10"
 base64     = "0.22"
-getrandom  = "0.2"
 rustc-hash = "2"
-rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"] }
-url        = "2.5"
-rustls-native-certs = "0.8"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+toml = { version = "0.8", optional = true }
+tempfile = { version = "3", optional = true }
+eframe = { version = "0.27", optional = true }
+egui = { version = "0.27", optional = true }
+rfd = { version = "0.14", optional = true }
+rusqlite = { version = "0.31", features = ["bundled"], optional = true }
+getrandom = { version = "0.2", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"], optional = true }
+url = { version = "2.5", optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 lto           = "fat"
 codegen-units = 1
 opt-level     = 3
+# Language exceptions currently use Rust unwinding. Do not abort the host.
 panic         = "unwind"
 strip         = "symbols"
 

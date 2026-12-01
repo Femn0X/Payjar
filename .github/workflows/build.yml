@@ -1,14 +1,19 @@
 name: Build Payjar (Windows + macOS)
 
-# Runs on every push/PR to main for a quick sanity build, and produces
-# downloadable release artifacts whenever you push a tag like "v1.4.0".
+# Build/test on main, PRs and version tags. Tags produce CI artifacts only.
+# GitHub Release publication requires a separate explicit dispatch and review gate.
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches: [main]
-  workflow_dispatch: {}
+    branches: [main, sdk/native-runtime-foundation]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish an approved native CLI release for this version tag'
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -237,17 +242,37 @@ jobs:
           path: dist/Payjar-macos-universal.zip
 
   # ---------------------------------------------------------------------
-  # On a v* tag, collect all three platform archives and attach them to
-  # a GitHub Release.
+  # Only an explicit dispatch on an approved v* tag can publish.
+  # The exact commit must already have successful main CI and security checks.
   # ---------------------------------------------------------------------
   release:
     name: Publish GitHub Release
     needs: [windows, windows-arm64, macos, assembly-targets, linux-tests]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
+      checks: read
+    environment: release
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require reviewed main commit and matching version tag
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          python3 scripts/release_gate.py --verify-version "$GITHUB_REF_NAME"
+      - name: Verify exact commit checks before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_gate.py --require-security --write-runs verified-runs.json
+      - name: Assemble verified SDK distribution for draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/assemble_sdk.py verified-runs.json --out sdk-release
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -259,4 +284,8 @@ jobs:
             artifacts/Payjar-windows-x86_64/Payjar-windows-x86_64.zip
             artifacts/Payjar-windows-aarch64/Payjar-windows-aarch64.zip
             artifacts/Payjar-macos-universal/Payjar-macos-universal.zip
+            sdk-release/payjar-sdk.zip
+            sdk-release/SHA256SUMS
           generate_release_notes: true
+          draft: true
+          fail_on_unmatched_files: true

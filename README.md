@@ -131,11 +131,46 @@ The binary will be placed at `target/release/Payjar`.
 
 ## Running Programs
 
-Run a `.pj` file directly:
+Payjar now runs configured projects rather than arbitrary filenames. The native
+executable is currently built as `Payjar` (use that name or install it as `PJC`).
+Create a new project with Python 3.11+ available:
 
 ```bash
-./target/release/Payjar examples/hello.pj
+./target/release/Payjar new demo
+cd demo
+../target/release/Payjar run
 ```
+
+A single `config.toml` declares package identity, binary/library targets and
+dependencies. For example:
+
+```toml
+[package]
+name = "demo"
+version = "0.1.0"
+default-run = "app"
+
+[[bin]]
+name = "app"
+path = "main.pj"
+
+[dependencies]
+# Geometry = "1.0.1"
+# MyLibrary = { path = "../MyLibrary" }
+
+[build]
+backend = "interpreter"
+
+[profile.dev]
+debug = false
+```
+
+Use `PJC run --bin app` to select a named binary, `PJC check` to parse configured
+targets, and `PJC cli` to use the standalone REPL. `PJC run` synchronizes declared
+registry dependencies automatically using the bundled PJPM client (Python
+3.11+ required for dependency synchronization). Native compilation through
+`PJC build` creates portable workspace source bundles rather than machine code; the interpreter remains the supported backend.
+See [PJPM.md](PJPM.md) for dependency and compatibility details.
 
 ## Examples
 
@@ -145,10 +180,9 @@ The `examples/` directory contains sample programs:
 - `advanced.pj` – showcases classes, loops, I/O, and other language constructs.
 - `examples/pack/` – a package example.
 
-Feel free to modify or add your own `.pj` files and run them with `Payjar`.
+To run an example, declare it as a binary target in a project `config.toml` (the repository root config defines the example targets).
 
 ---
-
 
 ## Foreign-language runtime bridge (experimental)
 
@@ -173,7 +207,7 @@ For instance, `pjpm add lua:luafilesystem --as lfs --module lfs`.
 
 The new `pjforeign.json` project declaration records foreign dependencies.
 Keep it with your project; `pjpm install` restores the runtime trees, while
-`pjpm sync` reuses installed trees when their import metadata matches.
+`pjpm sync` verifies installed trees when their import metadata matches; a missing foreign cache requires an explicit `pjpm install` to avoid implicit build execution.
 Foreign package files and the installed import index live under `.pjpm/foreign/`
 and `.pjpm/foreign.json`. Payjar registry packages retain the existing
 `.pjpm/packages/<name>/<version>` layout and native lockfile. Registry packages
@@ -181,7 +215,7 @@ with Python build metadata, npm package.json, or one Lua rockspec can also be
 provisioned with a per-package runtime tree. Registry package authors can use
 `[runtime].module` to specify the actual import name.
 
-Example `program.pj`:
+Example `main.pj` (the default binary target created by `pjpm init`):
 
 ```text
 import pygame;
@@ -199,8 +233,8 @@ public class main(@self) {
 }
 ```
 
-Run from the project directory with the built Payjar executable, or
-`cargo run --manifest-path /path/to/Payjar/Cargo.toml -- program.pj`.
+Run from the project directory with `PJC run` (or `Payjar run` if the executable
+has not been renamed), or `cargo run --manifest-path /path/to/Payjar/Cargo.toml -- run`.
 When needed, set `PAYJAR_PJPM` to the absolute path to pjpm.py.
 
 Python standard library modules can also be imported directly (except when
@@ -225,6 +259,8 @@ native rocks may also require the matching Lua development headers and a
 C compiler. Native Python extensions require a compatible interpreter and
 platform wheel or build tools. Keep PJPM and Payjar on the same Python executable.
 No system-wide package installation is necessary.
+
+The `foreign-runtime` Cargo feature (enabled by the default `native-cli` feature) is native-only. Restricted SDK engines, browser WASM and WASI cannot spawn these workers. The explicit `HostPackages` callback registry is a separate capability.
 
 The Rust bridge uses one persistent worker per language and installation
 tree, with request IDs, JSON lines, a 30-second request timeout, and child
@@ -272,6 +308,7 @@ The evaluator does not need language-specific branches.
   Windows and macOS (Lua integration enabled on Linux).
 
 ---
+
 
 ## React IDE
 

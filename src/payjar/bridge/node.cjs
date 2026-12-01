@@ -4,9 +4,26 @@ const {createRequire} = require("node:module");
 const {pathToFileURL} = require("node:url");
 const readline = require("node:readline");
 const util = require("node:util");
+// Rust canonicalize() returns verbatim paths on Windows. Node's module
+// resolver expects ordinary drive or UNC paths, and otherwise can interpret
+// the drive letter as a directory. Only translate at the Node boundary;
+// the Rust host retains canonical-path containment checks.
+function nodeModuleRoot(root, platform = process.platform) {
+    if (platform !== "win32" || !root.startsWith("\\\\?\\")) return root;
+    const rest = root.slice(4);
+    if (/^UNC\\/i.test(rest)) return "\\\\" + rest.slice(4);
+    if (/^[A-Za-z]:\\/.test(rest)) return rest;
+    throw Error("unsupported Windows namespace for Node package root");
+}
+
+if (require.main !== module) {
+    module.exports = {nodeModuleRoot};
+    return;
+}
+
 const write = process.stdout.write.bind(process.stdout);
 process.stdout.write = process.stderr.write.bind(process.stderr);
-const load = createRequire(path.join(process.argv[2], "package.json"));
+const load = createRequire(path.join(nodeModuleRoot(process.argv[2]), "package.json"));
 const objects = new Map(), identities = new WeakMap();
 let nextId = 1;
 function encode(v) {

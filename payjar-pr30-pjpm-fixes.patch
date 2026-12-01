@@ -1,0 +1,99 @@
+From 2a0be637a173d76975b054f934c236323839f2b1 Mon Sep 17 00:00:00 2001
+From: claude <noreply@anthropic.com>
+Date: Mon, 30 Nov 2026 03:55:06 +0000
+Subject: [PATCH] fix(pjpm): convert corrupt-archive and non-string commit
+ crashes into PjpmError
+
+install_package let BadZipFile/zlib.error/EOFError and a TypeError from a
+non-string commit escape as raw tracebacks. Staging is still removed and the
+previous cache is untouched. Regression tests cover both.
+---
+ pjpm.py            |  9 +++++++--
+ tests/test_pjpm.py | 38 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 45 insertions(+), 2 deletions(-)
+
+diff --git a/pjpm.py b/pjpm.py
+index d9d286b..e781974 100644
+--- a/pjpm.py
++++ b/pjpm.py
+@@ -1,7 +1,7 @@
+ #!/usr/bin/env python3
+ """Payjar package manager (pjpm). Requires Python 3.11+; standard library only."""
+ from __future__ import annotations
+-import argparse, functools, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, tomllib, urllib.error, urllib.parse, urllib.request, zipfile
++import argparse, functools, hashlib, io, json, os, re, shutil, stat, subprocess, sys, tempfile, tomllib, urllib.error, urllib.parse, urllib.request, zipfile, zlib
+ from pathlib import Path, PurePosixPath
+ 
+ VERSION = "0.4.0"
+@@ -620,7 +620,7 @@ def install_package(meta, expected_sha256=None):
+     path = safe_registry_path(meta.get("path", name))
+     dest = checked_cache_directory(name, version)
+     commit = meta.get("commit")
+-    if commit is not None and not re.fullmatch(r"[0-9a-f]{40}", commit):
++    if commit is not None and not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
+         raise PjpmError(f"{name}: expected an immutable commit SHA")
+     repo = registry_repo()
+     ref = commit if commit else "refs/heads/main"
+@@ -688,6 +688,11 @@ def install_package(meta, expected_sha256=None):
+         with (staging / ".pjpm-source.json").open("x", encoding="utf-8") as marker_file:
+             marker_file.write(json.dumps(record, indent=2) + "\n")
+         replace_cached_package(staging, dest)
++    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError) as error:
++        # Corrupt, truncated, encrypted or unsupported archives are registry
++        # faults, not program crashes. The previous cache is still untouched.
++        shutil.rmtree(staging, ignore_errors=True)
++        raise PjpmError(f"{name}@{version}: unreadable source archive: {error}") from error
+     except BaseException:
+         shutil.rmtree(staging, ignore_errors=True)
+         raise
+diff --git a/tests/test_pjpm.py b/tests/test_pjpm.py
+index b6db54a..fad608d 100644
+--- a/tests/test_pjpm.py
++++ b/tests/test_pjpm.py
+@@ -149,6 +149,44 @@ class LockAndHttpRobustnessTests(unittest.TestCase):
+         self.assertEqual(str(caught.exception), "registry response exceeds size limit")
+ 
+ 
++class InstallPackageRobustnessTests(unittest.TestCase):
++    META = {"name": "demo", "version": "1.0.0", "path": "demo"}
++
++    def run_install(self, meta, archive):
++        with tempfile.TemporaryDirectory() as directory:
++            old = os.getcwd()
++            os.chdir(directory)
++            try:
++                with patch.object(pjpm, "http", return_value=archive), \
++                     patch.object(pjpm, "registry_repo", return_value="owner/repo"):
++                    pjpm.install_package(meta)
++                leftovers = [p.name for p in Path(directory).rglob(".pjpm-stage-*")]
++                self.assertEqual(leftovers, [])
++            finally:
++                os.chdir(old)
++
++    @staticmethod
++    def good_archive():
++        buffer = io.BytesIO()
++        with zipfile.ZipFile(buffer, "w") as z:
++            z.writestr("repo/demo/a.txt", "hi")
++        return buffer.getvalue()
++
++    def test_corrupt_archives_raise_pjpm_error_and_leave_no_staging(self):
++        good = self.good_archive()
++        flipped = bytearray(good)
++        flipped[flipped.find(b"hi")] ^= 0xFF
++        for label, data in (("not a zip", b"not a zip"), ("truncated", good[:len(good) // 2]),
++                            ("bad crc", bytes(flipped))):
++            with self.subTest(label), self.assertRaisesRegex(pjpm.PjpmError, "unreadable source archive|not a zip"):
++                self.run_install(self.META, data)
++
++    def test_non_string_commit_is_rejected_cleanly(self):
++        for commit in (12345, ["a" * 40], {"sha": "a" * 40}):
++            with self.subTest(commit=commit), self.assertRaisesRegex(pjpm.PjpmError, "immutable commit SHA"):
++                self.run_install({**self.META, "commit": commit}, self.good_archive())
++
++
+ class ManifestTests(unittest.TestCase):
+     def tearDown(self):
+         pjpm.registry_index.cache_clear()
+-- 
+2.43.0

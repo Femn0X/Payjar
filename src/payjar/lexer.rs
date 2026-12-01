@@ -1,6 +1,5 @@
 use super::{Token, TokenType};
 use std::borrow::Cow;
-use std::process;
 
 /// Remove `//` line comments and `/* */` block comments.
 /// Operates on bytes — safe because all delimiters are ASCII.
@@ -39,15 +38,18 @@ pub fn remove_comments(src: &str) -> String {
             // Block comment outside string
             i += 2;
             while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') { i += 1; }
+            if i + 1 >= n {
+                super::sdk::fail("Lexer Error: unterminated block comment".into());
+            }
             i += 2;
+            out.push(b' ');
         } else {
             out.push(bytes[i]);
             i += 1;
         }
     }
 
-    // SAFETY: We only copy bytes from a valid UTF-8 source.
-    unsafe { String::from_utf8_unchecked(out) }
+    String::from_utf8(out).unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid UTF-8 after comment removal".into()))
 }
 
 #[inline(always)]
@@ -82,6 +84,15 @@ impl<'a> Lexer<'a> {
     }
 
     pub fn next_token(&mut self) -> Token {
+        loop {
+            let token = self.next_token_raw();
+            if token.typ != TokenType::Identifier || token.value != "pass" {
+                return token;
+            }
+        }
+    }
+
+    fn next_token_raw(&mut self) -> Token {
         // skip whitespace
         while self.pos < self.src.len() && self.cur().is_ascii_whitespace() { self.advance(); }
         if self.pos >= self.src.len() { return Token::new(TokenType::Eof, ""); }
@@ -94,8 +105,8 @@ impl<'a> Lexer<'a> {
             while self.pos < self.src.len() && (self.cur().is_ascii_alphanumeric() || self.cur() == b'_') {
                 self.advance();
             }
-            // SAFETY: identifiers are ASCII subsets of valid UTF-8.
-            let id = unsafe { std::str::from_utf8_unchecked(&self.src[start..self.pos]) };
+            let id = std::str::from_utf8(&self.src[start..self.pos])
+                .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid identifier encoding".into()));
             let tt = match id {
                 "import"    => TokenType::Import,
                 "public"    => TokenType::Public,
@@ -137,7 +148,7 @@ impl<'a> Lexer<'a> {
                 "true"      => return Token::new(TokenType::Number, "1"),
                 "false"     => return Token::new(TokenType::Number, "0"),
                 "null"      => return Token::new(TokenType::Number, "0"),
-                "pass"      => return self.next_token(),
+                "pass"      => TokenType::Identifier,
                 "Int"       => TokenType::Int,
                 "Float"     => TokenType::Float,
                 "String"    => TokenType::Str,
@@ -156,13 +167,15 @@ impl<'a> Lexer<'a> {
             if self.pos < self.src.len() && self.cur() == b'.' && self.peek().is_ascii_digit() {
                 self.advance();
                 while self.pos < self.src.len() && self.cur().is_ascii_digit() { self.advance(); }
-                let s = unsafe { std::str::from_utf8_unchecked(&self.src[start..self.pos]) };
+                let s = std::str::from_utf8(&self.src[start..self.pos])
+                    .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid number encoding".into()));
                 if self.imaginary_suffix() {
                     return Token::new(TokenType::ImaginaryLiteral, s);
                 }
                 return Token::new(TokenType::FloatLiteral, s);
             }
-            let s = unsafe { std::str::from_utf8_unchecked(&self.src[start..self.pos]) };
+            let s = std::str::from_utf8(&self.src[start..self.pos])
+                    .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid number encoding".into()));
             if self.imaginary_suffix() {
                 return Token::new(TokenType::ImaginaryLiteral, s);
             }
@@ -210,7 +223,10 @@ impl<'a> Lexer<'a> {
                     self.pos += ch.len_utf8();
                 }
             }
-            if self.pos < self.src.len() { self.advance(); }
+            if self.pos >= self.src.len() {
+                super::sdk::fail("Lexer Error: unterminated string".into());
+            }
+            self.advance();
             return Token::new(TokenType::StringLiteral, buf);
         }
 
@@ -220,10 +236,12 @@ impl<'a> Lexer<'a> {
             let start = self.pos;
             while self.pos < self.src.len() && self.cur() != b'`' { self.advance(); }
             // Copy into owned String before the mutable advance below.
-            let s: String = unsafe {
-                std::str::from_utf8_unchecked(&self.src[start..self.pos]).to_owned()
-            };
-            if self.pos < self.src.len() { self.advance(); }
+            let s = std::str::from_utf8(&self.src[start..self.pos])
+                .unwrap_or_else(|_| super::sdk::fail("Lexer Error: invalid template encoding".into())).to_owned();
+            if self.pos >= self.src.len() {
+                super::sdk::fail("Lexer Error: unterminated template".into());
+            }
+            self.advance();
             return Token::new(TokenType::BacktickString, s);
         }
 
@@ -243,11 +261,13 @@ impl<'a> Lexer<'a> {
                     buf.push(ch);
                     self.pos += ch.len_utf8();
                 }
-                if self.pos < self.src.len() { self.advance(); }
+                if self.pos >= self.src.len() {
+                    super::sdk::fail("Lexer Error: unterminated regex string".into());
+                }
+                self.advance();
                 return Token::new(TokenType::RegexString, buf);
             } else {
-                eprintln!("Lexer Error: No quote found after §");
-                process::exit(1);
+                super::sdk::fail(format!("Lexer Error: No quote found after §"));
             }
         }
 
@@ -306,8 +326,7 @@ impl<'a> Lexer<'a> {
                 else { Token::new(TokenType::GreaterThan, ">") }
             }
             _ => {
-                eprintln!("Lexer Error: Invalid character 0x{:02x} '{}'", c, c as char);
-                process::exit(1);
+                super::sdk::fail(format!("Lexer Error: Invalid character 0x{:02x} '{}'", c, c as char));
             }
         }
     }

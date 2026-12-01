@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { fileURLToPath } from 'node:url';
+
+const cwd = fileURLToPath(new URL('../../../react-ide/', import.meta.url));
+const url = 'http://127.0.0.1:4173';
+const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], { cwd, stdio: 'inherit' });
+let browser;
+let project;
+try {
+  for (let attempt = 0; ; attempt++) {
+    try { if ((await fetch(url)).ok) break; } catch {}
+    if (attempt === 99 || server.exitCode !== null) throw new Error('IDE preview did not start');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  browser = await chromium.launch({headless: true});
+  const page = await browser.newPage();
+  // Monaco may use a CDN; runtime tests must not rely on external assets.
+  await page.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort());
+  await page.goto(url);
+  const run = page.getByRole('button', {name:'Run Code', exact:false});
+  const terminal = page.getByRole('log');
+  await run.click();
+  await terminal.getByText('Hello, World!', {exact:true}).waitFor();
+  await terminal.getByText('6 squared is 36', {exact:true}).waitFor();
+
+  async function workspace(files) {
+    await page.evaluate(files => localStorage.setItem('payjar-ide-workspace-v1', JSON.stringify(files)), files);
+    await page.reload();
+    await run.waitFor();
+  }
+  await workspace({'main.pj':'public class main(@self) { println(readln("Name: ")); println(math.sum(9007199254740993, 1)); }'});
+  await page.getByRole('textbox', {name:'Program input'}).fill('Ada');
+  await run.click();
+  await terminal.getByText('Name: Ada', {exact:true}).waitFor();
+  await terminal.getByText('9007199254740994', {exact:true}).waitFor();
+
+  await workspace({'main.pj':'import "../bad.pj"; public class main(@self) {}'});
+  await run.click();
+  await terminal.getByText('Execution failed', {exact:true}).waitFor();
+  assert.match(await terminal.innerText(), /escapes workspace root/);
+
+  // First check the actual Rust loop grammar with a terminating program.
+  await workspace({'main.pj':'public class main(@self) { let n:Int = 0; while (n < 3) { n = n + 1; } println(n); }'});
+  await run.click();
+  await terminal.getByText('3', {exact:true}).waitFor();
+
+  // An empty, valid loop runs until the real worker is terminated.
+  await workspace({'main.pj':'public class main(@self) { while (1) {} }'});
+  await run.click();
+  const stop = page.getByRole('button', {name:'Stop', exact:true});
+  await page.getByText('Executing main.pj with Rust WASM…', {exact:true}).waitFor();
+  await stop.click();
+  await terminal.getByText('Execution stopped.', {exact:true}).waitFor();
+
+  await workspace({'main.pj':'public class main(@self) { println(42); }'});
+  await run.click();
+  await terminal.getByText('42', {exact:true}).waitFor();
+  // Export a real installed pjpm dependency and open that bundle in Studio.
+  project = mkdtempSync(join(tmpdir(), 'payjar-ide-bundle-'));
+  mkdirSync(join(project, 'src'));
+  writeFileSync(join(project, 'src/main.pj'), 'import Demo; public class main(@self) { println(answer()); }');
+  const installed = join(project, '.pjpm/packages/Demo/1.0.0');
+  mkdirSync(installed, {recursive:true});
+  writeFileSync(join(installed, 'init.pj'), 'package Demo; func answer() -> Int { return 73; }');
+  const record = {name:'Demo', version:'1.0.0', commit:'a'.repeat(40), path:'Demo', sha256:'b'.repeat(64)};
+  writeFileSync(join(installed, '.pjpm-source.json'), JSON.stringify(record));
+  writeFileSync(join(project, 'pjpm.lock'), JSON.stringify({lock_version:1, packages:[record], project_dependencies:{Demo:'1.0.0'}}));
+  writeFileSync(join(project, 'config.toml'), '[dependencies]\nDemo="1.0.0"\n');
+  execFileSync('python3', [fileURLToPath(new URL('../../../pjpm.py', import.meta.url)), 'export-workspace', 'src/main.pj', '-o', 'bundle.json'], {cwd:project, stdio:'inherit'});
+  await page.locator('#workspace-import').setInputFiles(join(project, 'bundle.json'));
+  // Wait for persistent UI state, not the transient autosave notification.
+  await page.locator('.breadcrumbs strong').filter({hasText: /^src\/main\.pj$/}).waitFor();
+  await page.locator('button[title="Demo/init.pj"]').waitFor();
+  await run.click();
+  await terminal.getByText('73', {exact:true}).waitFor();
+  console.log('Production IDE Rust WASM workspace, input, errors, cancellation, recovery and pjpm bundle passed');
+} finally {
+  if (browser) await browser.close();
+  server.kill();
+  if (project) rmSync(project, {recursive:true, force:true});
+}

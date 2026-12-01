@@ -1,0 +1,35 @@
+{
+  "name": "@payjar/sdk",
+  "version": "1.5.0",
+  "description": "Payjar shared interpreter for JavaScript and TypeScript",
+  "type": "module",
+  "private": true,
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "browser": "./browser.js",
+      "node": "./node.js",
+      "default": "./browser.js"
+    },
+    "./browser": {
+      "types": "./index.d.ts",
+      "default": "./browser.js"
+    },
+    "./node": {
+      "types": "./index.d.ts",
+      "default": "./node.js"
+    }
+  },
+  "types": "./index.d.ts",
+  "files": [
+    "browser.js",
+    "node.js",
+    "engine.js",
+    "index.d.ts",
+    "pkg-web",
+    "pkg-node",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT"
+}

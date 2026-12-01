@@ -1,0 +1,68 @@
+name: Experimental browser WASM SDK
+on:
+  pull_request:
+    branches: [main, sdk/native-runtime-foundation]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install matching wasm-bindgen CLI
+        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - name: Build with WebAssembly exception handling
+        env:
+          RUSTFLAGS: '-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false'
+        run: cargo +nightly build -Zbuild-std=std,panic_unwind --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown --release
+      - name: Generate Node and browser JavaScript and TypeScript bindings
+        run: |
+          wasm-bindgen --target nodejs --out-dir bindings/wasm/pkg-node bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+          wasm-bindgen --target web --out-dir bindings/wasm/pkg-web bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+      - name: Execute Node WASM regression tests
+        working-directory: bindings/wasm
+        run: npm run test:node
+      - name: Install headless Chromium
+        working-directory: bindings/wasm
+        run: |
+          npm install --ignore-scripts
+          npx playwright install --with-deps chromium
+      - name: Execute Chromium WASM regression tests
+        working-directory: bindings/wasm
+        run: npm run test:browser
+      - name: Assemble and test installable npm package
+        working-directory: bindings/wasm
+        run: |
+          node build-npm.mjs
+          mkdir -p package-artifacts
+          npm pack ./dist-npm --pack-destination package-artifacts
+          consumer="$(mktemp -d)"
+          cp tests/npm-consumer.mjs tests/npm-consumer.ts "$consumer/"
+          archive="$(find "$PWD/package-artifacts" -maxdepth 1 -name '*.tgz' -print -quit)"
+          test -f "$archive"
+          cd "$consumer"
+          npm init -y
+          npm pkg set type=module
+          npm install --ignore-scripts "$archive"
+          node npm-consumer.mjs
+          npm exec --yes --package=typescript@5.9.3 -- tsc --strict --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 npm-consumer.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-payjar-npm
+          path: bindings/wasm/package-artifacts/*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-payjar-wasm
+          path: |
+            bindings/wasm/pkg-node
+            bindings/wasm/pkg-web

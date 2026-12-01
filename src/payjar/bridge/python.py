@@ -9,7 +9,7 @@ import traceback
 wire = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
-sys.path.insert(0, sys.argv[1])
+sys.path.append(sys.argv[1])
 objects = {}
 identities = {}
 

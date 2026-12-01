@@ -1,0 +1,31 @@
+name: Experimental WASI runner
+on:
+  pull_request:
+    branches: [main, sdk/native-runtime-foundation]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  wasi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+          targets: wasm32-wasip1
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: 'v44.0.0'
+      - name: Build WASI executable with exception handling
+        env:
+          RUSTFLAGS: '-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false'
+        run: cargo +nightly build -Zbuild-std=std,panic_unwind --manifest-path bindings/wasi/Cargo.toml --target wasm32-wasip1 --release
+      - name: Execute WASI smoke tests
+        run: python3 bindings/wasi/tests/smoke.py bindings/wasi/target/wasm32-wasip1/release/payjar-wasi.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: experimental-payjar-wasi
+          path: bindings/wasi/target/wasm32-wasip1/release/payjar-wasi.wasm

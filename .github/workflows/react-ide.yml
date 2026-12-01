@@ -1,32 +1,61 @@
 name: React IDE
-
 on:
   push:
     branches: [main, "codex/**"]
     paths:
       - "react-ide/**"
+      - "src/**"
+      - "bindings/wasm/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/react-ide.yml"
   pull_request:
     paths:
       - "react-ide/**"
+      - "src/**"
+      - "bindings/wasm/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/react-ide.yml"
-
+  workflow_dispatch: {}
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: react-ide
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
         with:
-          node-version: 20
+          components: rust-src
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
           cache: npm
           cache-dependency-path: react-ide/package-lock.json
-      - name: Install dependencies
-        run: npm ci
+      - run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+      - name: Build shared WASM runtime
+        env:
+          RUSTFLAGS: '-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false'
+        run: |
+          cargo +nightly build -Zbuild-std=std,panic_unwind --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown --release
+          wasm-bindgen --target web --out-dir bindings/wasm/pkg-web bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+          wasm-bindgen --target nodejs --out-dir bindings/wasm/pkg-node bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+          node bindings/wasm/build-npm.mjs
       - name: Build browser IDE
-        run: npm run build
+        working-directory: react-ide
+        run: |
+          npm ci
+          npm run build
+      - name: Install Chromium test runner
+        working-directory: bindings/wasm
+        run: |
+          npm install --ignore-scripts
+          npx playwright install --with-deps chromium
+      - name: Execute production IDE in Chromium
+        run: node bindings/wasm/tests/ide.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: payjar-studio-browser
+          path: react-ide/dist/

@@ -1,16 +1,34 @@
 // src/payjar/mod.rs
 // Sub-modules
+
+ // Route interpreter output through the active embedded session, or the native terminal.
+macro_rules! pj_print { ($($arg:tt)*) => { $crate::payjar::sdk::emit(false, format_args!($($arg)*), false) }; }
+macro_rules! pj_eprint { ($($arg:tt)*) => { $crate::payjar::sdk::emit(true, format_args!($($arg)*), false) }; }
+macro_rules! pj_println {
+    () => { $crate::payjar::sdk::emit(false, format_args!(""), true) };
+    ($($arg:tt)*) => { $crate::payjar::sdk::emit(false, format_args!($($arg)*), true) };
+}
+macro_rules! pj_eprintln {
+    () => { $crate::payjar::sdk::emit(true, format_args!(""), true) };
+    ($($arg:tt)*) => { $crate::payjar::sdk::emit(true, format_args!($($arg)*), true) };
+}
+
+pub(crate) mod sdk;
 pub mod ast;
 pub mod lexer;
 pub mod parser;
 pub mod builtins;
+#[cfg(all(feature = "database", not(target_family = "wasm")))]
 pub mod sqlite3;
+#[cfg(all(feature = "desktop", not(target_family = "wasm")))]
 pub mod gui_channel;
 pub mod jit;
 pub mod asm;
 pub mod asm_vm;
 pub mod asm_native;
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 mod package_manager;
+#[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
 mod runtime_bridge;
 
 // Re-export everything callers need
@@ -21,9 +39,10 @@ pub use parser::Parser;
 use std::cell::RefCell;
 // Faster non-cryptographic hashing for interpreter symbol tables.
 use rustc_hash::FxHashMap as HashMap;
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 use std::fs;
 use std::path::PathBuf;
-use std::io::{self, BufRead, Write};
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 use std::process;
 use std::rc::Rc;
 // ============================================================
@@ -122,7 +141,6 @@ impl Complex {
 #[derive(Debug, Clone)]
 pub enum Value {
     Int(i64),
-    /// A boolean returned by a foreign runtime; native comparisons retain their integer convention.
     Bool(bool),
     Float(f64),
     Str(String),
@@ -132,6 +150,7 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Map(Rc<RefCell<rustc_hash::FxHashMap<String, Value>>>),
     Task(Rc<RefCell<TaskState>>),
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
     Foreign(runtime_bridge::Remote),
     /// An enum constant, e.g. `Color.RED`. Holds (enum type name, variant name).
     Enum(String, String),
@@ -204,7 +223,7 @@ impl Value {
     pub fn as_int(&self) -> i64 {
         match self {
             Value::Int(i)    => *i,
-            Value::Bool(b)   => if *b { 1 } else { 0 },
+            Value::Bool(b) => if *b { 1 } else { 0 },
             Value::Float(f)  => *f as i64,
             Value::Comp(c)   =>  c.real as i64,
             _=>0,
@@ -213,7 +232,7 @@ impl Value {
     pub fn as_float(&self) -> f64 {
         match self {
             Value::Int(i)   => *i as f64,
-            Value::Bool(b)  => if *b { 1.0 } else { 0.0 },
+            Value::Bool(b) => if *b { 1.0 } else { 0.0 },
             Value::Float(f) => *f,
             Value::Comp(c)  => c.real,
             _=>0.0,
@@ -222,7 +241,7 @@ impl Value {
     pub fn as_complex(&self) -> Complex {
         match self {
             Value::Int(i)    => Complex::new(*i as f64, 0.0),
-            Value::Bool(b)   => Complex::new(if *b { 1.0 } else { 0.0 }, 0.0),
+            Value::Bool(b) => Complex::new(if *b { 1.0 } else { 0.0 }, 0.0),
             Value::Float(f)  => Complex::new(*f, 0.0),
             Value::Comp(c)   => Complex::new(c.real, c.imag),
             Value::List(a)   => {
@@ -242,7 +261,7 @@ impl Value {
         match self {
             Value::Null      => false,
             Value::Int(i)    => *i != 0,
-            Value::Bool(b)   => *b,
+            Value::Bool(b) => *b,
             Value::Float(f)  => *f != 0.0,
             Value::Str(s)    => !s.is_empty(),
             Value::Comp(c)   => c.real!=0.0||c.imag!=0.0,
@@ -254,13 +273,18 @@ impl Value {
             Value::Map(_)    => true,
             Value::Task(_)   => true,
             Value::Enum(_, _) => true,
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
             Value::Foreign(_) => true,
         }
     }
     pub fn to_string_repr(&self) -> String {
+        let _depth = sdk::enter_depth();
+        sdk::tick();
         match self {
             Value::Int(i)    => i.to_string(),
-            Value::Bool(b)   => b.to_string(),
+            Value::Bool(b) => b.to_string(),
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+            Value::Foreign(r) => r.display(),
             Value::Float(f)  => {
                 if f.fract() == 0.0 && f.abs() < 1e15 { format!("{}", *f as i64) }
                 else { format!("{}", f) }
@@ -272,7 +296,6 @@ impl Value {
             // number produced nothing at all.
             Value::Comp(c)   => c.to_display(),
             Value::Task(_)   => "<task>".to_string(),
-            Value::Foreign(r) => r.display(),
             Value::Enum(enum_name, variant) => format!("{}.{}", enum_name, variant),
             Value::Object(o) => format!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
@@ -293,29 +316,32 @@ impl Value {
         }
     }
     pub fn print(&self) {
+        let _depth = sdk::enter_depth();
+        sdk::tick();
         match self {
-            Value::Int(i)   => print!("{}", i),
-            Value::Bool(b)  => print!("{}", b),
+            Value::Int(i)   => pj_print!("{}", i),
+            Value::Bool(b) => pj_print!("{}", b),
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+            Value::Foreign(r) => pj_print!("{}", r.display()),
             Value::Float(f) => {
-                if f.fract() == 0.0 && f.abs() < 1e15 { print!("{}", *f as i64); }
-                else { print!("{}", f); }
+                if f.fract() == 0.0 && f.abs() < 1e15 { pj_print!("{}", *f as i64); }
+                else { pj_print!("{}", f); }
             }
-            Value::Str(s)    => print!("{}", s),
-            Value::Null      => print!("null"),
+            Value::Str(s)    => pj_print!("{}", s),
+            Value::Null      => pj_print!("null"),
             // Bugfix: Comp fell through to the wildcard and printed nothing.
-            Value::Comp(c)   => print!("{}", c.to_display()),
-            Value::Task(_)   => print!("<task>"),
-            Value::Foreign(r) => print!("{}", r.display()),
-            Value::Enum(enum_name, variant) => print!("{}.{}", enum_name, variant),
-            Value::Object(o) => print!("<{} object>", o.borrow().class_name),
+            Value::Comp(c)   => pj_print!("{}", c.to_display()),
+            Value::Task(_)   => pj_print!("<task>"),
+            Value::Enum(enum_name, variant) => pj_print!("{}.{}", enum_name, variant),
+            Value::Object(o) => pj_print!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
-                print!("[");
+                pj_print!("[");
                 let items = l.borrow();
                 for (i, v) in items.iter().enumerate() {
-                    if i > 0 { print!(", "); }
-                    if let Value::Str(s) = v { print!("'{}'", s); } else { v.print(); }
+                    if i > 0 { pj_print!(", "); }
+                    if let Value::Str(s) = v { pj_print!("'{}'", s); } else { v.print(); }
                 }
-                print!("]");
+                pj_print!("]");
             }
             Value::Map(m) => {
                 let b = m.borrow();
@@ -323,34 +349,37 @@ impl Value {
                     .map(|(k, v)| format!("'{}': {}", k, if let Value::Str(s) = v { format!("'{}'", s) } else { v.to_string_repr() }))
                     .collect();
                 pairs.sort();
-                print!("{{{}}}", pairs.join(", "));
+                pj_print!("{{{}}}", pairs.join(", "));
             }
         }
     }
     pub fn perror(&self) {
+        let _depth = sdk::enter_depth();
+        sdk::tick();
         match self {
-            Value::Int(i)   => eprint!("{}", i),
-            Value::Bool(b)  => eprint!("{}", b),
+            Value::Int(i)   => pj_eprint!("{}", i),
+            Value::Bool(b) => pj_eprint!("{}", b),
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+            Value::Foreign(r) => pj_eprint!("{}", r.display()),
             Value::Float(f) => {
-                if f.fract() == 0.0 && f.abs() < 1e15 { eprint!("{}", *f as i64); }
-                else { eprint!("{}", f); }
+                if f.fract() == 0.0 && f.abs() < 1e15 { pj_eprint!("{}", *f as i64); }
+                else { pj_eprint!("{}", f); }
             }
-            Value::Str(s)    => eprint!("{}", s),
-            Value::Null      => eprint!("null"),
+            Value::Str(s)    => pj_eprint!("{}", s),
+            Value::Null      => pj_eprint!("null"),
             // Bugfix: Comp fell through to the wildcard and printed nothing.
-            Value::Comp(c)   => eprint!("{}", c.to_display()),
-            Value::Task(_)   => eprint!("<task>"),
-            Value::Foreign(r) => eprint!("{}", r.display()),
-            Value::Enum(enum_name, variant) => eprint!("{}.{}", enum_name, variant),
-            Value::Object(o) => eprint!("<{} object>", o.borrow().class_name),
+            Value::Comp(c)   => pj_eprint!("{}", c.to_display()),
+            Value::Task(_)   => pj_eprint!("<task>"),
+            Value::Enum(enum_name, variant) => pj_eprint!("{}.{}", enum_name, variant),
+            Value::Object(o) => pj_eprint!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
-                eprint!("[");
+                pj_eprint!("[");
                 let items = l.borrow();
                 for (i, v) in items.iter().enumerate() {
-                    if i > 0 { eprint!(", "); }
-                    if let Value::Str(s) = v { eprint!("'{}'", s); } else { v.perror(); }
+                    if i > 0 { pj_eprint!(", "); }
+                    if let Value::Str(s) = v { pj_eprint!("'{}'", s); } else { v.perror(); }
                 }
-                eprint!("]");
+                pj_eprint!("]");
             }
             Value::Map(m) => {
                 let b = m.borrow();
@@ -358,7 +387,7 @@ impl Value {
                     .map(|(k, v)| format!("'{}': {}", k, if let Value::Str(s) = v { format!("'{}'", s) } else { v.to_string_repr() }))
                     .collect();
                 pairs.sort();
-                eprint!("{{{}}}", pairs.join(", "));
+                pj_eprint!("{{{}}}", pairs.join(", "));
             }
         }
     }
@@ -425,7 +454,7 @@ impl Scope {
         // re-bound, but an ordinary variable is now simply updated in place.
         if let Some(existing) = s.vars.get(name) {
             if existing.is_const {
-                eprintln!("Runtime Error: Cannot redeclare const '{}'", name);
+                pj_eprintln!("Runtime Error: Cannot redeclare const '{}'", name);
                 return;
             }
         }
@@ -438,7 +467,7 @@ impl Scope {
                 let mut s = cur.borrow_mut();
                 if let Some(entry) = s.vars.get_mut(name) {
                     if entry.is_const {
-                        eprintln!("Runtime Error: Cannot assign to const '{}'", name);
+                        pj_eprintln!("Runtime Error: Cannot assign to const '{}'", name);
                         return;
                     }
                     entry.val = val;
@@ -451,16 +480,21 @@ impl Scope {
                 None => {
                     // Bugfix: this used to process::exit(1), which meant a
                     // single typo anywhere would kill the whole CLI session.
-                    eprintln!("Runtime Error: Assignment to undefined variable '{}'", name);
+                    pj_eprintln!("Runtime Error: Assignment to undefined variable '{}'", name);
                     return;
                 }
             }
         }
     }
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
     pub fn lookup(scope: &Rc<RefCell<Scope>>, name: &str) -> Option<Value> {
-        let current = scope.borrow();
-        if let Some(entry) = current.vars.get(name) { return Some(entry.val.clone()); }
-        current.parent.as_ref().and_then(|p| Self::lookup(p, name))
+        let mut current = Some(Rc::clone(scope));
+        while let Some(scope) = current {
+            let frame = scope.borrow();
+            if let Some(entry) = frame.vars.get(name) { return Some(entry.val.clone()); }
+            current = frame.parent.clone();
+        }
+        None
     }
     pub fn get(scope: &Rc<RefCell<Scope>>, name: &str) -> Value {
         let mut cur = Rc::clone(scope);
@@ -474,7 +508,7 @@ impl Scope {
                 Some(p) => cur = p,
                 None => {
                     // Bugfix: this used to process::exit(1); see set_assign above.
-                    eprintln!("Runtime Error: Undefined variable '{}'", name);
+                    pj_eprintln!("Runtime Error: Undefined variable '{}'", name);
                     return Value::Null;
                 }
             }
@@ -502,6 +536,7 @@ impl Scope {
 
 pub struct Env {
     pub package_root: PathBuf,
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
     bridge: runtime_bridge::BridgeManager,
     pub funcs: HashMap<String, AstNode>,
     pub classes: HashMap<String, AstNode>,
@@ -512,9 +547,12 @@ pub struct Env {
 
 impl Env {
     pub fn new() -> Self {
-        install_quiet_panic_hook();
         let mut env = Env {
+            #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
             package_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            #[cfg(not(all(feature = "native-host", not(target_family = "wasm"))))]
+            package_root: PathBuf::from("."),
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
             bridge: runtime_bridge::BridgeManager::default(),
             funcs: HashMap::default(),
             classes: HashMap::default(),
@@ -539,7 +577,7 @@ impl Env {
 // process anymore except an error that reaches the top of the whole
 // program with no enclosing `try` -- at that point `run_catching` (see
 // the RUN section) catches it once more, prints it exactly like the old
-// eprintln!+exit did, and exits with status 1, so scripts with no
+// pj_eprintln!+exit did, and exits with status 1, so scripts with no
 // try/except at all behave exactly as before.
 //
 // This relies on unwinding actually happening, so the release profile's
@@ -555,7 +593,7 @@ static PANIC_HOOK_INIT: std::sync::Once = std::sync::Once::new();
 /// process) with a no-op hook. Uncaught errors are still printed -- just by
 /// us, in our own "Runtime Error: ..." style, at the point they're caught
 /// at the top level (see `run_catching`).
-fn install_quiet_panic_hook() {
+pub fn install_cli_panic_hook() {
     PANIC_HOOK_INIT.call_once(|| {
         std::panic::set_hook(Box::new(|_info| {}));
     });
@@ -563,10 +601,10 @@ fn install_quiet_panic_hook() {
 
 /// Raises a catchable runtime error: unwinds up to the nearest enclosing
 /// `try` block (or, if there is none, all the way out of the program).
-/// This replaces the old pattern of `eprintln!(...); process::exit(1);`,
+/// This replaces the old pattern of `pj_eprintln!(...); process::exit(1);`,
 /// which killed the whole process immediately and could never be caught.
 pub fn runtime_error(msg: String) -> ! {
-    panic!("{}", msg);
+    std::panic::resume_unwind(Box::new(sdk::LanguageError(msg)));
 }
 
 /// Recovers the `String` passed to `runtime_error` out of a caught panic's
@@ -574,7 +612,9 @@ pub fn runtime_error(msg: String) -> ! {
 /// originate from `runtime_error` (e.g. a genuine interpreter bug), so
 /// `except` still gets *something* sensible to work with either way.
 fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<String>() {
+    if let Some(error) = payload.downcast_ref::<sdk::LanguageError>() {
+        error.0.clone()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
         s.clone()
     } else if let Some(s) = payload.downcast_ref::<&str>() {
         s.to_string()
@@ -635,6 +675,8 @@ pub fn call_func_with_vals(
     arg_vals: Vec<Value>,
     self_obj: Option<Rc<RefCell<PJObject>>>,
 ) -> Value {
+    let _depth = sdk::enter_depth();
+    sdk::tick();
     let saved_scope = Rc::clone(&env.scope);
     env.scope = Scope::new(Some(Rc::clone(&saved_scope)));
 
@@ -680,72 +722,56 @@ pub fn call_func_with_vals(
 /// priority over whatever the try/except part produced, matching how
 /// finally works in Java/JS/Python.
 fn visit_try(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>>>) -> Signal {
-    let outer_scope = Rc::clone(&env.scope);
-
-    env.scope = Scope::new(Some(Rc::clone(&outer_scope)));
-    let try_body = &node.body;
-    let try_result = {
-        let payload = std::panic::AssertUnwindSafe((&mut *env, self_obj.clone(), try_body));
-        std::panic::catch_unwind(move || {
-            // Forces the closure to capture `payload` as a single unit
-            // instead of each tuple field individually -- with the latter,
-            // rustc's precise-capture analysis would see straight through
-            // the AssertUnwindSafe wrapper to the non-UnwindSafe fields
-            // inside it and refuse to compile.
-            let payload = payload;
-            let std::panic::AssertUnwindSafe((env, so, body)) = payload;
-            let mut sig = Signal::None;
-            for stmt in body {
-                match visit_stmt(env, stmt, so.clone()) {
-                    Signal::None => {}
-                    s => { sig = s; break; }
-                }
-            }
-            sig
-        })
-    };
-    // Whatever happened inside -- clean finish, a Return/Break/Continue, or
-    // a panic that unwound through several nested calls whose own scope
-    // restores never got to run -- the try block's scope is done with now,
-    // so it's reset directly to what it was before entering `try`.
-    env.scope = Rc::clone(&outer_scope);
-
-    let outcome = match try_result {
-        Ok(sig) => sig,
+    let outcome = match run_scoped_block(env, &node.body, self_obj.clone(), None) {
+        Ok(signal) => Ok(signal),
         Err(payload) => {
-            let msg = panic_payload_to_string(payload);
-            env.scope = Scope::new(Some(Rc::clone(&outer_scope)));
-            if let Some(var_name) = node.name.as_deref() {
-                Scope::set_declare(&env.scope, var_name, Value::Str(msg), false);
+            if let Some(error) = payload.downcast_ref::<sdk::LanguageError>() {
+                let binding = node.name.as_deref().map(|name| (name, Value::Str(error.0.clone())));
+                run_scoped_block(env, &node.else_body, self_obj.clone(), binding)
+            } else {
+                std::panic::resume_unwind(payload)
             }
-            let mut sig = Signal::None;
-            for stmt in &node.else_body {
-                match visit_stmt(env, stmt, self_obj.clone()) {
-                    Signal::None => {}
-                    s => { sig = s; break; }
-                }
-            }
-            env.scope = Rc::clone(&outer_scope);
-            sig
         }
     };
-
+    // A handler may itself raise a language exception. Finally must still run.
+    // Host aborts and internal panics, however, must never be swallowed.
+    let outcome = match outcome {
+        Err(payload) if !payload.is::<sdk::LanguageError>() => std::panic::resume_unwind(payload),
+        other => other,
+    };
     if !node.finally_body.is_empty() {
-        env.scope = Scope::new(Some(Rc::clone(&outer_scope)));
-        let mut finally_sig = Signal::None;
-        for stmt in &node.finally_body {
-            match visit_stmt(env, stmt, self_obj.clone()) {
-                Signal::None => {}
-                s => { finally_sig = s; break; }
-            }
-        }
-        env.scope = Rc::clone(&outer_scope);
-        if !matches!(finally_sig, Signal::None) {
-            return finally_sig;
+        match run_scoped_block(env, &node.finally_body, self_obj, None) {
+            Ok(Signal::None) => {}
+            Ok(signal) => return signal,
+            Err(payload) => std::panic::resume_unwind(payload),
         }
     }
+    match outcome {
+        Ok(signal) => signal,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
 
-    outcome
+fn run_scoped_block(
+    env: &mut Env,
+    body: &[AstNode],
+    self_obj: Option<Rc<RefCell<PJObject>>>,
+    binding: Option<(&str, Value)>,
+) -> std::thread::Result<Signal> {
+    let outer = Rc::clone(&env.scope);
+    env.scope = Scope::new(Some(Rc::clone(&outer)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Some((name, value)) = binding {
+            Scope::set_declare(&env.scope, name, value, false);
+        }
+        for stmt in body {
+            let signal = visit_stmt(env, stmt, self_obj.clone());
+            if !matches!(signal, Signal::None) { return signal; }
+        }
+        Signal::None
+    }));
+    env.scope = outer;
+    result
 }
 
 // ============================================================
@@ -753,10 +779,12 @@ fn visit_try(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject
 // ============================================================
 
 fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>>>) -> Signal {
+    let _depth = sdk::enter_depth();
+    sdk::tick();
     match node.typ {
         NodeType::Print => {
             let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            v.print(); println!();
+            v.print(); pj_println!();
             Signal::None
         }
         NodeType::Perror => {
@@ -852,11 +880,13 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
             if node.is_method() {
                 let iter = eval(env, node.object.as_ref().unwrap(), self_obj.clone());
                 let items: Box<dyn Iterator<Item=Value>> = match iter {
+                    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
                     Value::Foreign(r) => r.iter(),
                     Value::List(ref l) => Box::new(l.borrow().clone().into_iter()),
                     _ => { runtime_error(format!("Runtime Error: for-in requires a list")); }
                 };
                 'for_in: for item in items {
+                    sdk::tick();
                     let saved = Rc::clone(&env.scope);
                     env.scope = Scope::new(Some(Rc::clone(&saved)));
                     Scope::set_declare(&env.scope, node.name.as_deref().unwrap(), item, false);
@@ -906,10 +936,13 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
         }
         NodeType::MemberAssign => {
             let obj_val = eval(env, node.object.as_ref().unwrap(), self_obj.clone());
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
             if let Value::Foreign(ref remote) = obj_val {
                 let value = eval(env, node.expr.as_ref().unwrap(), self_obj);
                 remote.set(node.name.as_deref().unwrap(), &value);
-            } else if let Value::Object(ref obj_rc) = obj_val {
+                return Signal::None;
+            }
+            if let Value::Object(ref obj_rc) = obj_val {
                 let caller = self_obj.clone();
                 let new_val = eval(env, node.expr.as_ref().unwrap(), self_obj);
                 let name = node.name.as_deref().unwrap();
@@ -953,6 +986,7 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
             let idx = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
             let newval = eval(env, node.expr.as_ref().unwrap(), self_obj);
             match lst {
+                #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
                 Value::Foreign(r) => r.index_set(&idx, &newval),
                 Value::List(ref l) => {
                     let mut items = l.borrow_mut();
@@ -980,469 +1014,8 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
 // EXPRESSION EVALUATOR
 // ============================================================
 
-pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>>>) -> Value {
-    match node.typ {
-        NodeType::Int   => Value::Int(node.int_val),
-        NodeType::Float => Value::Float(node.fval),
-        NodeType::Imaginary => Value::Comp(Complex::new(0.0, node.fval)),
-        NodeType::Str   => Value::Str(node.str_val.clone().unwrap_or_default()),
-
-        NodeType::TemplateStr => {
-            let mut result = String::new();
-            for part in &node.template_parts {
-                result.push_str(&eval(env, part, self_obj.clone()).to_string_repr());
-            }
-            Value::Str(result)
-        }
-
-        NodeType::VarAccess => {
-            let name = node.name.as_deref().unwrap();
-            if name == "self" {
-                if let Some(ref obj) = self_obj { return Value::Object(Rc::clone(obj)); }
-            }
-            Scope::get(&env.scope, name)
-        }
-
-        NodeType::Await => {
-            let v = eval(env, node.left.as_ref().unwrap(), self_obj);
-            resolve_task(env, v)
-        }
-
-        NodeType::Readln => {
-            let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            print!("{}", prompt.to_string_repr());
-            io::stdout().flush().ok();
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line).ok();
-            if line.ends_with('\n') { line.pop(); }
-            if line.ends_with('\r') { line.pop(); }
-            Value::Str(line)
-        }
-
-        NodeType::Readi => {
-            let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            print!("{}", prompt.to_string_repr());
-            io::stdout().flush().ok();
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line).ok();
-            Value::Int(line.trim().parse().unwrap_or(0))
-        }
-
-        NodeType::Readf => {
-            let prompt = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            print!("{}", prompt.to_string_repr());
-            io::stdout().flush().ok();
-            let mut line = String::new();
-            io::stdin().lock().read_line(&mut line).ok();
-            Value::Float(line.trim().parse().unwrap_or(0.0))
-        }
-
-        NodeType::Index => {
-            let lst = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
-            let idx = eval(env, node.right.as_ref().unwrap(), self_obj);
-            match lst {
-                Value::Foreign(r) => r.index(&idx),
-                Value::List(ref l) => {
-                    let items = l.borrow();
-                    let mut i = idx.as_int();
-                    if i < 0 { i = items.len() as i64 + i; }
-                    if i < 0 || i >= items.len() as i64 {
-                        runtime_error(format!("Runtime Error: List index {} out of range", i));
-                    }
-                    items[i as usize].clone()
-                }
-                Value::Str(ref s) => {
-                    let chars: Vec<char> = s.chars().collect();
-                    let mut i = idx.as_int();
-                    if i < 0 { i = chars.len() as i64 + i; }
-                    if i < 0 || i >= chars.len() as i64 {
-                        runtime_error(format!("Runtime Error: String index out of range"));
-                    }
-                    Value::Str(chars[i as usize].to_string())
-                }
-                Value::Map(ref m) => {
-                    let key = idx.to_string_repr();
-                    m.borrow().get(&key).cloned().unwrap_or_else(|| {
-                        runtime_error(format!("Runtime Error: Map key '{}' not found", key));
-                    })
-                }
-                _ => { runtime_error(format!("Runtime Error: Cannot index into that type")); }
-            }
-        }
-
-        NodeType::BinaryOp => {
-            // Fast path for pure integer constants. It avoids constructing
-            // intermediate Values; unsupported or overflowing expressions
-            // retain the interpreter's normal semantics.
-            if let Some(value) = jit::try_eval_integer_constant(node) {
-                return Value::Int(value);
-            }
-            let lv = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
-            let rv = eval(env, node.right.as_ref().unwrap(), self_obj);
-            let op = node.str_val.as_deref().unwrap();
-            if matches!(lv, Value::Foreign(_)) || matches!(rv, Value::Foreign(_)) {
-                let equal = match (&lv, &rv) {
-                    (Value::Foreign(a), Value::Foreign(b)) => a.same(b),
-                    _ => false,
-                };
-                match op {
-                    "==" => return Value::Int(if equal { 1 } else { 0 }),
-                    "!=" => return Value::Int(if equal { 0 } else { 1 }),
-                    _ => runtime_error(format!("Unsupported foreign object operator '{}'", op)),
-                }
-            }
-            let is_comp = matches!(lv, Value::Comp(_)) || matches!(rv, Value::Comp(_));
-            if op == "+" {
-                if matches!(lv, Value::Str(_)) || matches!(rv, Value::Str(_)) {
-                    return Value::Str(format!("{}{}", lv.to_string_repr(), rv.to_string_repr()));
-                }
-                if is_comp {
-                    let (l, r) = (lv.as_complex(), rv.as_complex());
-                    return Value::Comp(Complex::new(l.real + r.real, l.imag + r.imag));
-                }
-                if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
-                    return Value::Float(lv.as_float() + rv.as_float());
-                }
-                let (l, r) = (lv.as_int(), rv.as_int());
-                return match l.checked_add(r) {
-                    Some(v) => Value::Int(v),
-                    None    => Value::Float(l as f64 + r as f64),
-                };
-            }
-            match op {
-                "-" => {
-                    if is_comp {
-                        let (l, r) = (lv.as_complex(), rv.as_complex());
-                        return Value::Comp(Complex::new(l.real - r.real, l.imag - r.imag));
-                    }
-                    if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
-                        return Value::Float(lv.as_float() - rv.as_float());
-                    }
-                    let (l, r) = (lv.as_int(), rv.as_int());
-                    match l.checked_sub(r) {
-                        Some(v) => Value::Int(v),
-                        None    => Value::Float(l as f64 - r as f64),
-                    }
-                }
-                "*" => {
-                    if is_comp {
-                        let (l, r) = (lv.as_complex(), rv.as_complex());
-                        return Value::Comp(Complex::new(
-                            l.real * r.real - l.imag * r.imag,
-                            l.real * r.imag + l.imag * r.real,
-                        ));
-                    }
-                    if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
-                        return Value::Float(lv.as_float() * rv.as_float());
-                    }
-                    let (l, r) = (lv.as_int(), rv.as_int());
-                    match l.checked_mul(r) {
-                        Some(v) => Value::Int(v),
-                        None    => Value::Float(l as f64 * r as f64),
-                    }
-                }
-                "/" => {
-                    if is_comp {
-                        let (l, r) = (lv.as_complex(), rv.as_complex());
-                        let denom = r.real * r.real + r.imag * r.imag;
-                        if denom == 0.0 { runtime_error(format!("Runtime Error: Division by zero")); }
-                        return Value::Comp(Complex::new(
-                            (l.real * r.real + l.imag * r.imag) / denom,
-                            (l.imag * r.real - l.real * r.imag) / denom,
-                        ));
-                    }
-                    if rv.as_float() == 0.0 { runtime_error(format!("Runtime Error: Division by zero")); }
-                    Value::Float(lv.as_float() / rv.as_float())
-                }
-                "%" => {
-                    if rv.as_int() == 0 { runtime_error(format!("Runtime Error: Modulo by zero")); }
-                    Value::Int(lv.as_int() % rv.as_int())
-                }
-                // Bugfix: these used to always compare via as_int() (even
-                // for two Floats), so e.g. `3.9 > 3.1` silently truncated
-                // both sides to `3` first and evaluated to false. Now
-                // Floats compare as floats, and Complex numbers -- which
-                // have no natural total order -- support == / != but give
-                // a clear error on </>/<=/>= instead of a meaningless
-                // real-part-only comparison.
-                "==" => {
-                    if let (Value::Str(ls), Value::Str(rs)) = (&lv, &rv) {
-                        Value::Int(if ls == rs { 1 } else { 0 })
-                    } else if let (Value::Enum(lt, lvar), Value::Enum(rt, rvar)) = (&lv, &rv) {
-                        Value::Int(if lt == rt && lvar == rvar { 1 } else { 0 })
-                    } else if is_comp {
-                        let (l, r) = (lv.as_complex(), rv.as_complex());
-                        Value::Int(if l.real == r.real && l.imag == r.imag { 1 } else { 0 })
-                    } else if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
-                        Value::Int(if lv.as_float() == rv.as_float() { 1 } else { 0 })
-                    } else { Value::Int(if lv.as_int() == rv.as_int() { 1 } else { 0 }) }
-                }
-                "!=" => {
-                    if let (Value::Str(ls), Value::Str(rs)) = (&lv, &rv) {
-                        Value::Int(if ls != rs { 1 } else { 0 })
-                    } else if let (Value::Enum(lt, lvar), Value::Enum(rt, rvar)) = (&lv, &rv) {
-                        Value::Int(if lt != rt || lvar != rvar { 1 } else { 0 })
-                    } else if is_comp {
-                        let (l, r) = (lv.as_complex(), rv.as_complex());
-                        Value::Int(if l.real != r.real || l.imag != r.imag { 1 } else { 0 })
-                    } else if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
-                        Value::Int(if lv.as_float() != rv.as_float() { 1 } else { 0 })
-                    } else { Value::Int(if lv.as_int() != rv.as_int() { 1 } else { 0 }) }
-                }
-                "<" | ">" | "<=" | ">=" => {
-                    if is_comp {
-                        runtime_error(format!("Runtime Error: '{}' is not supported between complex numbers (no natural ordering)", op));
-                    }
-                    let (l, r) = if matches!(lv, Value::Float(_)) || matches!(rv, Value::Float(_)) {
-                        (lv.as_float(), rv.as_float())
-                    } else {
-                        (lv.as_int() as f64, rv.as_int() as f64)
-                    };
-                    let b = match op { "<" => l < r, ">" => l > r, "<=" => l <= r, _ => l >= r };
-                    Value::Int(if b { 1 } else { 0 })
-                }
-                _    => { runtime_error(format!("Runtime Error: Unknown operator '{}'", op)); }
-            }
-        }
-
-        NodeType::UnaryOp => {
-            let v = eval(env, node.left.as_ref().unwrap(), self_obj);
-            match node.str_val.as_deref().unwrap() {
-                // Bugfix: this used to always do Value::Int(-v.as_int()),
-                // so negating a Float truncated it to an integer first --
-                // e.g. -3.5 evaluated to the Int -3 instead of the Float
-                // -3.5. Now negation preserves the operand's type.
-                "-" => match &v {
-                    Value::Float(f) => Value::Float(-f),
-                    Value::Comp(c)  => Value::Comp(Complex::new(-c.real, -c.imag)),
-                    _ => Value::Int(-v.as_int()),
-                },
-                "not"|"!" => Value::Int(if !v.truthy() { 1 } else { 0 }),
-                _ => v,
-            }
-        }
-
-        NodeType::LogicalOp => {
-            let lv = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
-            match node.str_val.as_deref().unwrap() {
-                "and" => {
-                    if !lv.truthy() { Value::Int(0) }
-                    else {
-                        let rv = eval(env, node.right.as_ref().unwrap(), self_obj);
-                        Value::Int(if rv.truthy() { 1 } else { 0 })
-                    }
-                }
-                "or" => {
-                    if lv.truthy() { Value::Int(1) }
-                    else {
-                        let rv = eval(env, node.right.as_ref().unwrap(), self_obj);
-                        Value::Int(if rv.truthy() { 1 } else { 0 })
-                    }
-                }
-                _ => { runtime_error(format!("Runtime Error: Unknown logical op")); }
-            }
-        }
-
-        NodeType::FuncCall => {
-            let arg_vals: Vec<Value> = node.args.iter()
-                .map(|a| eval(env, a, self_obj.clone()))
-                .collect();
-            let name = node.name.as_deref().unwrap();
-            if let Some(Value::Foreign(remote)) = Scope::lookup(&env.scope, name) {
-                return remote.call(&arg_vals);
-            }
-            builtins::eval_builtin_or_func(env, name, arg_vals, self_obj)
-        }
-
-        NodeType::ObjectCreation => {
-            let class_name = node.name.as_deref().unwrap();
-            if !env.classes.contains_key(class_name) {
-                if let Some(Value::Foreign(remote)) = Scope::lookup(&env.scope, class_name) {
-                    let args: Vec<Value> = node.args.iter().map(|a| eval(env, a, self_obj.clone())).collect();
-                    return remote.call(&args);
-                }
-            }
-            let cls = env.classes.get(class_name).cloned().unwrap_or_else(|| {
-                runtime_error(format!("Runtime Error: Undefined class '{}'", class_name));
-            });
-            let fields: Vec<PJField> = cls.fields.iter().map(|fd| {
-                let fv = if let Some(ref e) = fd.expr { eval(env, e, None) } else { Value::Null };
-                PJField { name: fd.name.clone().unwrap(), val: fv, is_const: fd.is_const(), is_private: fd.is_private() }
-            }).collect();
-            let obj = Rc::new(RefCell::new(PJObject {
-                class_name: class_name.to_string(),
-                fields,
-                class_def: cls.clone(),
-            }));
-            let arg_vals: Vec<Value> = node.args.iter()
-                .map(|a| eval(env, a, self_obj.clone()))
-                .collect();
-            if let Some(ref ctor) = cls.constructor {
-                if ctor.is_private() && !same_class(&self_obj, class_name) {
-                    runtime_error(format!("Runtime Error: constructor of '{}' is private and cannot be called from here", class_name));
-                }
-                call_func_with_vals(env, ctor, arg_vals, Some(Rc::clone(&obj)));
-            } else if !node.args.is_empty() {
-                runtime_error(format!("Runtime Error: Class '{}' has no constructor but got args", class_name));
-            }
-            Value::Object(obj)
-        }
-
-        NodeType::MemberAccess => {
-            // `EnumName.VARIANT` -- checked *before* evaluating `node.object`
-            // as an ordinary expression, since an enum type name (e.g.
-            // `Color`) isn't a variable and evaluating it as one would just
-            // fail with "Undefined variable".
-            if let NodeType::VarAccess = node.object.as_ref().unwrap().typ {
-                let obj_name = node.object.as_ref().unwrap().name.as_deref().unwrap();
-                if let Some(variants) = env.enums.get(obj_name).cloned() {
-                    let member_name = node.name.as_deref().unwrap();
-                    if !variants.iter().any(|v| v == member_name) {
-                        runtime_error(format!(
-                            "Runtime Error: enum '{}' has no variant '{}'", obj_name, member_name));
-                    }
-                    return Value::Enum(obj_name.to_string(), member_name.to_string());
-                }
-            }
-
-            let obj_val = eval(env, node.object.as_ref().unwrap(), self_obj.clone());
-            let member_name = node.name.as_deref().unwrap();
-            match obj_val {
-                Value::Foreign(remote) => {
-                    if node.is_call() {
-                        let args: Vec<Value> = node.args.iter().map(|a| eval(env, a, self_obj.clone())).collect();
-                        remote.member_call(member_name, &args)
-                    } else { remote.get(member_name) }
-                }
-                // Java-style enum convenience methods: `Color.RED.name()` and
-                // `Color.RED.ordinal()`.
-                Value::Enum(ref enum_name, ref variant) => match member_name {
-                    "name" => Value::Str(variant.clone()),
-                    "ordinal" => {
-                        let variants = env.enums.get(enum_name).cloned().unwrap_or_default();
-                        let idx = variants.iter().position(|v| v == variant).unwrap_or(0);
-                        Value::Int(idx as i64)
-                    }
-                    _ => runtime_error(format!(
-                        "Runtime Error: enum '{}' has no member '{}'", enum_name, member_name)),
-                },
-                Value::List(ref l) => {
-                    if node.is_call() {
-                        let avals: Vec<Value> = node.args.iter()
-                            .map(|a| eval(env, a, self_obj.clone()))
-                            .collect();
-                        match member_name {
-                            "append" => {
-                                if avals.len() != 1 { runtime_error(format!("append() takes 1 arg")); }
-                                l.borrow_mut().push(avals.into_iter().next().unwrap());
-                                Value::Null
-                            }
-                            "pop" => {
-                                let mut items = l.borrow_mut();
-                                if items.is_empty() { runtime_error(format!("Runtime Error: pop from empty list")); }
-                                let idx = if !avals.is_empty() { avals[0].as_int() as usize } else { items.len() - 1 };
-                                items.remove(idx)
-                            }
-                            "remove" => {
-                                if avals.len() != 1 { runtime_error(format!("remove() takes 1 arg")); }
-                                let mut items = l.borrow_mut();
-                                let pos = items.iter().position(|v| match (v, &avals[0]) {
-                                    (Value::Str(a), Value::Str(b)) => a == b,
-                                    (a, b) => a.as_int() == b.as_int(),
-                                });
-                                match pos {
-                                    Some(i) => { items.remove(i); Value::Null }
-                                    None => { runtime_error(format!("Runtime Error: remove: value not in list")); }
-                                }
-                            }
-                            "len" | "length" => Value::Int(l.borrow().len() as i64),
-                            "contains" => {
-                                if avals.len() != 1 { runtime_error(format!("contains() takes 1 arg")); }
-                                let found = l.borrow().iter().any(|v| match (v, &avals[0]) {
-                                    (Value::Str(a), Value::Str(b)) => a == b,
-                                    (a, b) => a.as_int() == b.as_int(),
-                                });
-                                Value::Int(if found { 1 } else { 0 })
-                            }
-                            _ => { runtime_error(format!("Runtime Error: List has no method '{}'", member_name)); }
-                        }
-                    } else {
-                        match member_name {
-                            "len" | "length" => Value::Int(l.borrow().len() as i64),
-                            _ => { runtime_error(format!("Runtime Error: List has no field '{}'", member_name)); }
-                        }
-                    }
-                }
-                Value::Object(ref obj_rc) => {
-                    if node.is_call() {
-                        let class_name = obj_rc.borrow().class_name.clone();
-                        if let Some(v) = builtins::eval_builtin_module_method(
-                            class_name.as_str(), member_name, &node.args, env, self_obj.clone())
-                        {
-                            return v;
-                        }
-                        let method = { let obj = obj_rc.borrow(); obj.find_method(member_name).cloned() };
-                        let method = method.unwrap_or_else(|| {
-                            runtime_error(format!("Runtime Error: Method '{}' not found on '{}'",
-                                member_name, obj_rc.borrow().class_name));
-                        });
-                        if method.is_private() && !same_class(&self_obj, &class_name) {
-                            runtime_error(format!("Runtime Error: Method '{}' is private on '{}' and cannot be called from here",
-                                member_name, class_name));
-                        }
-                        let avals: Vec<Value> = node.args.iter()
-                            .map(|a| eval(env, a, self_obj.clone()))
-                            .collect();
-                        if method.is_async() {
-                            make_pending_task(method, avals, Some(Rc::clone(obj_rc)))
-                        } else {
-                            call_func_with_vals(env, &method, avals, Some(Rc::clone(obj_rc)))
-                        }
-                    } else {
-                        let (field_val, is_private_field, class_name) = {
-                            let obj = obj_rc.borrow();
-                            let field = obj.find_field(member_name).unwrap_or_else(|| {
-                                runtime_error(format!("Runtime Error: Field '{}' not found", member_name));
-                            });
-                            (field.val.clone(), field.is_private, obj.class_name.clone())
-                        };
-                        if is_private_field && !same_class(&self_obj, &class_name) {
-                            runtime_error(format!("Runtime Error: Field '{}' is private on '{}' and cannot be accessed from here",
-                                member_name, class_name));
-                        }
-                        field_val
-                    }
-                }
-                _ => { runtime_error(format!("Runtime Error: Member access on non-object/list")); }
-            }
-        }
-
-
-        NodeType::Dict => {
-            use rustc_hash::FxHashMap;
-            let mut map: FxHashMap<String, Value> = FxHashMap::default();
-            // args are interleaved: [key_node, val_node, key_node, val_node, ...]
-            let mut i = 0;
-            while i + 1 < node.args.len() {
-                let key = node.args[i].str_val.clone().unwrap_or_default();
-                let val = eval(env, &node.args[i + 1], self_obj.clone());
-                map.insert(key, val);
-                i += 2;
-            }
-            Value::Map(Rc::new(RefCell::new(map)))
-        }
-
-        NodeType::Array | NodeType::Generic => {
-            let items: Vec<Value> = node.args.iter()
-                .map(|a| eval(env, a, self_obj.clone()))
-                .collect();
-            Value::List(Rc::new(RefCell::new(items)))
-        }
-
-        NodeType::FuncDef | NodeType::ClassDef => Value::Null,
-        _ => Value::Null,
-    }
-}
+mod evaluator;
+pub use evaluator::eval;
 
 // ============================================================
 // RUN
@@ -1473,19 +1046,22 @@ fn run(env: &mut Env, program: &AstNode) {
 /// like before `try`/`except` existed (see `interpret_file`), while the
 /// interactive CLI can print the error and simply keep prompting instead of
 /// dying on the first mistyped line (see `interpret_repl`).
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 fn run_catching(env: &mut Env, program: &AstNode) -> Result<(), String> {
-    let payload = std::panic::AssertUnwindSafe((&mut *env, program));
-    let result = std::panic::catch_unwind(move || {
-        let payload = payload;
-        let std::panic::AssertUnwindSafe((env, program)) = payload;
-        run(env, program);
-    });
-    result.map_err(panic_payload_to_string)
+    let saved_scope = Rc::clone(&env.scope);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(env, program)));
+    if let Err(payload) = result {
+        env.scope = saved_scope;
+        return Err(panic_payload_to_string(payload));
+    }
+    Ok(())
 }
 
 // ============================================================
 // PACKAGE SYSTEM
 // ============================================================
+
+mod workspace;
 
 fn detect_package(tokens: &[Token]) -> Option<String> {
     if tokens.len() >= 3
@@ -1517,18 +1093,21 @@ fn collect_imports(tokens: &[Token]) -> Vec<(String, Option<String>)> {
         if tokens[i].typ == TokenType::Import {
             i += 1;
             if i < tokens.len() {
+                let dotted = tokens[i].typ == TokenType::Identifier;
                 let mut pkg = tokens[i].value.clone();
                 i += 1;
-                while i + 1 < tokens.len() && tokens[i].typ == TokenType::Dot {
+                while dotted && i + 1 < tokens.len() && tokens[i].typ == TokenType::Dot
+                    && tokens[i+1].typ == TokenType::Identifier {
                     pkg.push('.');
                     pkg.push_str(&tokens[i+1].value);
                     i += 2;
                 }
                 let alias = if i < tokens.len() && tokens[i].typ == TokenType::As {
                     i += 1;
-                    let a = tokens[i].value.clone();
+                    let Some(token) = tokens.get(i) else { break; };
+                    if token.typ == TokenType::Eof { break; }
                     i += 1;
-                    Some(a)
+                    Some(token.value.clone())
                 } else { None };
                 // skip the trailing semicolon
                 if i < tokens.len() && tokens[i].typ == TokenType::Semicolon { i += 1; }
@@ -1539,33 +1118,34 @@ fn collect_imports(tokens: &[Token]) -> Vec<(String, Option<String>)> {
     imports
 }
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
     let src = match fs::read_to_string(path) {
         Ok(s) => s,
-        Err(_) => { if debug { println!("[import] Skipping '{}' (cannot open)", path); } return; }
+        Err(_) => { if debug { pj_println!("[import] Skipping '{}' (cannot open)", path); } return; }
     };
     let tokens = tokenize(&src);
     // Resolve any builtin imports declared at the top of the package file.
     for (pkg_name, alias) in collect_imports(&tokens) {
         if BUILTIN_MODULE_NAMES.contains(&pkg_name.as_str()) {
             if let Err(message) = load_folder_package(env, &pkg_name, alias.as_deref(), debug) {
-                eprintln!("Import Error: {message}");
+                pj_eprintln!("Import Error: {message}");
                 return;
             }
         } else {
-            eprintln!("Import Error: package files may only import built-in modules, not '{}'", pkg_name);
+            pj_eprintln!("Import Error: package files may only import built-in modules, not '{}'", pkg_name);
             process::exit(1);
         }
     }
     let pkg_name = match detect_package(&tokens) {
         Some(p) => p,
-        None => { if debug { println!("[import] Skipping '{}' (no package declaration)", path); } return; }
+        None => { if debug { pj_println!("[import] Skipping '{}' (no package declaration)", path); } return; }
     };
     if pkg_name != target_pkg {
-        if debug { println!("[import] Skipping '{}' (package '{}' != target '{}')", path, pkg_name, target_pkg); }
+        if debug { pj_println!("[import] Skipping '{}' (package '{}' != target '{}')", path, pkg_name, target_pkg); }
         return;
     }
-    if debug { println!("[import] Loading package '{}' from '{}'", pkg_name, path); }
+    if debug { pj_println!("[import] Loading package '{}' from '{}'", pkg_name, path); }
     let mut parser = Parser::new(tokens);
     let pkg_ast = parser.parse_package_file();
     for node in &pkg_ast.body {
@@ -1577,36 +1157,57 @@ fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
     }
 }
 
-fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) -> Result<(), String> {
+fn load_builtin_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) -> bool {
     if BUILTIN_MODULE_NAMES.contains(&pkg_name) {
         if let Some(alias_name) = alias {
             let obj_val = Scope::get(&env.scope, pkg_name);
             if alias_name != pkg_name {
                 Scope::set_declare(&env.scope, alias_name, obj_val, false);
             }
-            if debug { println!("[import] Builtin module '{}' aliased as '{}'", pkg_name, alias_name); }
+            if debug { pj_println!("[import] Builtin module '{}' aliased as '{}'", pkg_name, alias_name); }
         } else if debug {
-            println!("[import] Builtin module '{}' loaded flat", pkg_name);
+            pj_println!("[import] Builtin module '{}' loaded flat", pkg_name);
         }
-        return Ok(());
+        return true;
     }
 
+    false
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) -> Result<(), String> {
+    sdk::deny_if_embedded("native package import");
+    load_folder_package_recursive(env, pkg_name, alias, debug, &mut Vec::new())
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+fn load_folder_package_recursive(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool, stack: &mut Vec<String>) -> Result<(), String> {
+    if load_builtin_package(env, pkg_name, alias, debug) { return Ok(()); }
+
     // Package names must be plain identifiers: no path traversal.
-    if pkg_name.is_empty() || !pkg_name.split('.').all(|segment| !segment.is_empty() && segment.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')) {
-        return Err(format!("invalid package name '{}'", pkg_name));
+    if !pkg_name.split('.').all(|segment| !segment.is_empty() && segment.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')) {
+        return Err(format!("invalid package name '{pkg_name}'"));
+    }
+    if stack.len() >= 64 || stack.iter().any(|name| name == pkg_name) {
+        return Err(format!("circular import or depth limit: {} -> {}", stack.join(" -> "), pkg_name));
     }
     let init_path = match package_manager::package_init_path(&env.package_root, pkg_name) {
-        Ok(path) => path.display().to_string(),
+        Ok(path) => path,
         Err(native_error) => {
-            let value = env.bridge.import(&env.package_root, pkg_name)
-                .map_err(|foreign_error| format!("{native_error}; {foreign_error}"))?;
-            Scope::set_declare(&env.scope, alias.unwrap_or_else(|| pkg_name.rsplit('.').next().unwrap_or(pkg_name)), value, false);
-            return Ok(());
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+            {
+                if pkg_name.contains('.') || package_manager::foreign_fallback_allowed(&native_error) {
+                    let value = env.bridge.import(&env.package_root, pkg_name)
+                        .map_err(|error| format!("{native_error}; {error}"))?;
+                    Scope::set_declare(&env.scope, alias.unwrap_or_else(|| pkg_name.rsplit('.').next().unwrap_or(pkg_name)), value, false);
+                    return Ok(());
+                }
+            }
+            return Err(native_error);
         }
     };
-    let src = fs::read_to_string(&init_path).map_err(|err| {
-        format!("cannot read '{}' for package '{}': {}", init_path, pkg_name, err)
-    })?;
+    let init_path = init_path.display().to_string();
+    let src = fs::read_to_string(&init_path).map_err(|err| format!("cannot read '{}' for package '{}': {}", init_path, pkg_name, err))?;
     let tokens = tokenize(&src);
     match detect_package(&tokens) {
         Some(ref p) if p == pkg_name => {}
@@ -1617,9 +1218,14 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
             return Err(format!("'{}' has no package declaration", init_path));
         }
     }
-    if debug { println!("[import] Loading package '{}' from '{}'", pkg_name, init_path); }
-    let mut parser = Parser::new(tokens);
-    let pkg_ast = parser.parse_package_file();
+    if debug { pj_println!("[import] Loading package '{}' from '{}'", pkg_name, init_path); }
+    let dependencies = collect_imports(&tokens);
+    let pkg_ast = Parser::new(tokens).parse_workspace_library();
+    stack.push(pkg_name.to_owned());
+    for (name, alias) in dependencies {
+        load_folder_package_recursive(env, &name, alias.as_deref(), debug, stack)?;
+    }
+    stack.pop();
 
     match alias {
         None => {
@@ -1659,71 +1265,102 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
 // PUBLIC API
 // ============================================================
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn interpret_file(path: &str, debug: bool) {
+    let root = package_manager::project_root_for_script(std::path::Path::new(path));
+    interpret_project_file(path, debug, &root);
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn sync_project_dependencies(root: &std::path::Path) -> Result<(), String> {
+    package_manager::sync_config_dependencies(root)
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn check_project_imports(path: &std::path::Path, root: &std::path::Path) -> Result<(), String> {
+    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let tokens = tokenize(&source);
+    let mut env = Env::new();
+    env.package_root = root.to_path_buf();
+    for (name, alias) in collect_imports(&tokens) { load_folder_package(&mut env, &name, alias.as_deref(), false)?; }
+    Ok(())
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn check_project_file(path: &std::path::Path, library: bool) -> Result<(), String> {
+    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let tokens = tokenize(&source);
+    if library { Parser::new(tokens).parse_workspace_library(); }
+    else { Parser::new(tokens).parse_program(); }
+    Ok(())
+}
+
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+pub fn interpret_project_file(path: &str, debug: bool, root: &std::path::Path) {
     let src = fs::read_to_string(path).unwrap_or_else(|_| {
-        eprintln!("Error: Cannot open file '{}'", path); process::exit(1);
+        pj_eprintln!("Error: Cannot open file '{}'", path); process::exit(1);
     });
     let tokens = tokenize(&src);
     if let Some(pkg) = detect_package(&tokens) {
-        eprintln!("Error: '{}' is a package file (package {}) and cannot be run directly.", path, pkg); process::exit(1);
+        pj_eprintln!("Error: '{}' is a package file (package {}) and cannot be run directly.", path, pkg); process::exit(1);
     }
     if debug {
-        println!("=== TOKENS ===");
-        for (i, t) in tokens.iter().enumerate() { println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
-        println!("==============");
+        pj_println!("=== TOKENS ===");
+        for (i, t) in tokens.iter().enumerate() { pj_println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
+        pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
+    let prog = Parser::new(tokens).parse_program();
     let mut env = Env::new();
-    env.package_root = package_manager::project_root_for_script(std::path::Path::new(path));
+    env.package_root = root.to_path_buf();
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
-        eprintln!("Dependency Error: {}", message);
+        pj_eprintln!("Dependency Error: {}", message);
         process::exit(1);
     }
     for (pkg_name, alias) in &imports {
         if let Err(message) = load_folder_package(&mut env, pkg_name, alias.as_deref(), debug) {
-            eprintln!("Import Error: {message}");
+            pj_eprintln!("Import Error: {message}");
             drop(env);
             process::exit(1);
         }
     }
-    let mut parser = Parser::new(tokens);
-    let prog = parser.parse_program();
-    if debug { println!("=== Parse OK ==="); }
+    if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
-        eprintln!("{}", msg);
+        pj_eprintln!("{}", msg);
         drop(env);
         process::exit(1);
     }
 }
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn interpret(code: &str, debug: bool) {
     let tokens = tokenize(code);
     if let Some(pkg) = detect_package(&tokens) {
-        eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg); process::exit(1);
+        pj_eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg); process::exit(1);
     }
     if debug {
-        println!("=== TOKENS ===");
-        for (i, t) in tokens.iter().enumerate() { println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
-        println!("==============");
+        pj_println!("=== TOKENS ===");
+        for (i, t) in tokens.iter().enumerate() { pj_println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
+        pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
     let mut env = Env::new();
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
-        eprintln!("Dependency Error: {}", message);
+        pj_eprintln!("Dependency Error: {}", message);
         process::exit(1);
     }
     for (pkg_name, alias) in &imports {
         if let Err(message) = load_folder_package(&mut env, pkg_name, alias.as_deref(), debug) {
-            eprintln!("Import Error: {message}");
+            pj_eprintln!("Import Error: {message}");
             drop(env);
             process::exit(1);
         }
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
-    if debug { println!("=== Parse OK ==="); }
+    if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
-        eprintln!("{}", msg);
+        pj_eprintln!("{}", msg);
         drop(env);
         process::exit(1);
     }
@@ -1734,45 +1371,47 @@ pub fn interpret(code: &str, debug: bool) {
 /// are still there for the next one. This is what makes the interactive
 /// CLI able to "save" variables between lines: the caller keeps one `Env`
 /// alive for the whole session and passes it to every line/block typed in.
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn interpret_repl(env: &mut Env, code: &str, debug: bool) {
     let tokens = tokenize(code);
     if let Some(pkg) = detect_package(&tokens) {
-        eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg);
+        pj_eprintln!("Error: code is a package file (package {}) and cannot be run directly.", pkg);
         return;
     }
     if debug {
-        println!("=== TOKENS ===");
-        for (i, t) in tokens.iter().enumerate() { println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
-        println!("==============");
+        pj_println!("=== TOKENS ===");
+        for (i, t) in tokens.iter().enumerate() { pj_println!("  [{}] type={:?} value={}", i, t.typ, t.value); }
+        pj_println!("==============");
     }
     let imports = collect_imports(&tokens);
     if let Err(message) = package_manager::sync_config_dependencies(&env.package_root) {
-        eprintln!("Dependency Error: {}", message);
+        pj_eprintln!("Dependency Error: {}", message);
         return;
     }
     for (pkg_name, alias) in &imports {
         if let Err(message) = load_folder_package(env, pkg_name, alias.as_deref(), debug) {
-            eprintln!("Import Error: {message}");
+            pj_eprintln!("Import Error: {message}");
             return;
         }
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
-    if debug { println!("=== Parse OK ==="); }
+    if debug { pj_println!("=== Parse OK ==="); }
     // Bugfix: this used to call `run` directly, so any runtime error typed
     // into the interactive CLI (dividing by zero, a typo'd variable, ...)
     // would process::exit(1) the *entire session* -- every variable typed
     // so far, gone, over one mistake. Now the error is caught, printed, and
     // the CLI just keeps prompting, exactly like a real REPL should.
     if let Err(msg) = run_catching(env, &prog) {
-        eprintln!("{}", msg);
+        pj_eprintln!("{}", msg);
     }
 }
 
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 pub fn autorun(debug: bool, skip: &str) {
     let skips: Vec<&str> = skip.trim_matches(|c| c == '[' || c == ']').split(',').collect();
     let entries = fs::read_dir(".").unwrap_or_else(|_| {
-        eprintln!("Error: cannot open current directory"); process::exit(1);
+        pj_eprintln!("Error: cannot open current directory"); process::exit(1);
     });
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1782,14 +1421,17 @@ pub fn autorun(debug: bool, skip: &str) {
 }
 
 pub fn print_usage_pjc() {
-    println!("pjc usage:");
-    println!("  cli               open cli mode");
-    println!("  version           show payjar version");
-    println!("  help              show this help page");
-    println!("  autorun           autorun all pj files");
-    println!("    -s <file>       skip <file> in autorun");
-    println!("  -d <file>.pj      enable debug");
-    println!("  <file>.pj         interpret <file>.pj");
+    pj_println!("PJC — Payjar project toolchain");
+    pj_println!("  run [--bin NAME] [--release]   Run a configured executable");
+    pj_println!("  check [--bin NAME]             Parse targets and resolve imports");
+    pj_println!("  build [--bin NAME] [--release] Build portable workspace bundles");
+    pj_println!("  test [--test NAME]             Execute configured test programs");
+    pj_println!("  clean                         Remove generated workspace bundles");
+    pj_println!("  init [NAME] [--bin|--lib]      Initialize current directory");
+    pj_println!("  new NAME [--bin|--lib]         Create a project");
+    pj_println!("  cli                           Interactive REPL");
+    pj_println!("  version                       Print version");
+    pj_println!("  help                          Show help");
 }
 
 
