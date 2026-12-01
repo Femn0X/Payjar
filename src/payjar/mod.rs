@@ -122,6 +122,8 @@ impl Complex {
 #[derive(Debug, Clone)]
 pub enum Value {
     Int(i64),
+    /// A boolean returned by a foreign runtime; native comparisons retain their integer convention.
+    Bool(bool),
     Float(f64),
     Str(String),
     Comp(Complex),
@@ -202,6 +204,7 @@ impl Value {
     pub fn as_int(&self) -> i64 {
         match self {
             Value::Int(i)    => *i,
+            Value::Bool(b)   => if *b { 1 } else { 0 },
             Value::Float(f)  => *f as i64,
             Value::Comp(c)   =>  c.real as i64,
             _=>0,
@@ -210,6 +213,7 @@ impl Value {
     pub fn as_float(&self) -> f64 {
         match self {
             Value::Int(i)   => *i as f64,
+            Value::Bool(b)  => if *b { 1.0 } else { 0.0 },
             Value::Float(f) => *f,
             Value::Comp(c)  => c.real,
             _=>0.0,
@@ -218,6 +222,7 @@ impl Value {
     pub fn as_complex(&self) -> Complex {
         match self {
             Value::Int(i)    => Complex::new(*i as f64, 0.0),
+            Value::Bool(b)   => Complex::new(if *b { 1.0 } else { 0.0 }, 0.0),
             Value::Float(f)  => Complex::new(*f, 0.0),
             Value::Comp(c)   => Complex::new(c.real, c.imag),
             Value::List(a)   => {
@@ -237,6 +242,7 @@ impl Value {
         match self {
             Value::Null      => false,
             Value::Int(i)    => *i != 0,
+            Value::Bool(b)   => *b,
             Value::Float(f)  => *f != 0.0,
             Value::Str(s)    => !s.is_empty(),
             Value::Comp(c)   => c.real!=0.0||c.imag!=0.0,
@@ -254,6 +260,7 @@ impl Value {
     pub fn to_string_repr(&self) -> String {
         match self {
             Value::Int(i)    => i.to_string(),
+            Value::Bool(b)   => b.to_string(),
             Value::Float(f)  => {
                 if f.fract() == 0.0 && f.abs() < 1e15 { format!("{}", *f as i64) }
                 else { format!("{}", f) }
@@ -288,6 +295,7 @@ impl Value {
     pub fn print(&self) {
         match self {
             Value::Int(i)   => print!("{}", i),
+            Value::Bool(b)  => print!("{}", b),
             Value::Float(f) => {
                 if f.fract() == 0.0 && f.abs() < 1e15 { print!("{}", *f as i64); }
                 else { print!("{}", f); }
@@ -322,6 +330,7 @@ impl Value {
     pub fn perror(&self) {
         match self {
             Value::Int(i)   => eprint!("{}", i),
+            Value::Bool(b)  => eprint!("{}", b),
             Value::Float(f) => {
                 if f.fract() == 0.0 && f.abs() < 1e15 { eprint!("{}", *f as i64); }
                 else { eprint!("{}", f); }
