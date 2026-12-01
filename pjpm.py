@@ -589,6 +589,17 @@ def run_foreign(vector, instruction, cwd=None):
         raise PjpmError(f"foreign package installation failed using {vector[0]}")
 
 
+def lua_rocks_command():
+    lua = tool_required(os.environ.get("PAYJAR_LUA", "lua"), "install Lua 5.3+")
+    try:
+        version = subprocess.check_output([lua, "-e", "io.write(_VERSION)"], text=True, timeout=10).strip()
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise PjpmError(f"unable to inspect Lua runtime: {exc}") from exc
+    if version not in ("Lua 5.3", "Lua 5.4"):
+        raise PjpmError(f"{version}: runtime bridge requires Lua 5.3 or 5.4")
+    return ["luarocks", "--lua-version=" + version.split()[1]]
+
+
 def discover_foreign(name):
     """Use actual registry metadata; never guess a language from a name."""
     safe_name(name)
@@ -693,11 +704,17 @@ def install_foreign(records):
                     r["module"] = r.get("module") or pkg["name"]
             else:
                 tool_required(os.environ.get("PAYJAR_LUA", "lua"), "install Lua 5.3+")
-                run_foreign(["luarocks", "--tree", str(root), "install", "dkjson"], "install LuaRocks")
+                run_foreign([*lua_rocks_command(), "--tree", str(root), "install", "dkjson"], "install LuaRocks")
                 for r in selected.values():
-                    run_foreign(["luarocks", "--tree", str(root), "install", r["name"],
+                    run_foreign([*lua_rocks_command(), "--tree", str(root), "install", r["name"],
                                  *([r["version"]] if r.get("version") else [])], "install LuaRocks")
                     r["module"] = r.get("module") or r["name"]
+                    # LuaRocks keeps installed versions in its rock manifest tree.
+                    if not r.get("version"):
+                        versions = sorted(p.name for p in (root / "lib/luarocks").glob("rocks-*/*/*")
+                                          if p.parent.name == r["name"] and p.is_dir())
+                        if len(versions) == 1:
+                            r["version"] = safe_version(versions[0])
         if FOREIGN_ROOT.exists():
             FOREIGN_ROOT.rename(backup)
         try:
@@ -845,8 +862,8 @@ def prepare_registry_bridge(root, manifest):
             rockspecs = sorted(root.glob("*.rockspec"))
             if len(rockspecs) != 1:
                 raise PjpmError(f"{manifest['name']}: expected exactly one LuaRocks rockspec")
-            run_foreign(["luarocks", "--tree", str(stage), "install", "dkjson"], "install LuaRocks")
-            run_foreign(["luarocks", "--tree", str(stage), "make", str(rockspecs[0])], "install LuaRocks", cwd=root)
+            run_foreign([*lua_rocks_command(), "--tree", str(stage), "install", "dkjson"], "install LuaRocks")
+            run_foreign([*lua_rocks_command(), "--tree", str(stage), "make", str(rockspecs[0])], "install LuaRocks", cwd=root)
             module = module or manifest["name"]
         if not isinstance(module, str) or not re.fullmatch(r"[A-Za-z0-9_@.-]+(?:/[A-Za-z0-9_@.-]+)*", module):
             raise PjpmError("invalid [runtime].module")
