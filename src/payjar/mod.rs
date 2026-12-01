@@ -11,6 +11,7 @@ pub mod asm;
 pub mod asm_vm;
 pub mod asm_native;
 mod package_manager;
+mod runtime_bridge;
 
 // Re-export everything callers need
 pub use ast::{AstNode, NodeType};
@@ -121,6 +122,8 @@ impl Complex {
 #[derive(Debug, Clone)]
 pub enum Value {
     Int(i64),
+    /// A boolean returned by a foreign runtime; native comparisons retain their integer convention.
+    Bool(bool),
     Float(f64),
     Str(String),
     Comp(Complex),
@@ -129,6 +132,7 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     Map(Rc<RefCell<rustc_hash::FxHashMap<String, Value>>>),
     Task(Rc<RefCell<TaskState>>),
+    Foreign(runtime_bridge::Remote),
     /// An enum constant, e.g. `Color.RED`. Holds (enum type name, variant name).
     Enum(String, String),
 }
@@ -200,6 +204,7 @@ impl Value {
     pub fn as_int(&self) -> i64 {
         match self {
             Value::Int(i)    => *i,
+            Value::Bool(b)   => if *b { 1 } else { 0 },
             Value::Float(f)  => *f as i64,
             Value::Comp(c)   =>  c.real as i64,
             _=>0,
@@ -208,6 +213,7 @@ impl Value {
     pub fn as_float(&self) -> f64 {
         match self {
             Value::Int(i)   => *i as f64,
+            Value::Bool(b)  => if *b { 1.0 } else { 0.0 },
             Value::Float(f) => *f,
             Value::Comp(c)  => c.real,
             _=>0.0,
@@ -216,6 +222,7 @@ impl Value {
     pub fn as_complex(&self) -> Complex {
         match self {
             Value::Int(i)    => Complex::new(*i as f64, 0.0),
+            Value::Bool(b)   => Complex::new(if *b { 1.0 } else { 0.0 }, 0.0),
             Value::Float(f)  => Complex::new(*f, 0.0),
             Value::Comp(c)   => Complex::new(c.real, c.imag),
             Value::List(a)   => {
@@ -235,6 +242,7 @@ impl Value {
         match self {
             Value::Null      => false,
             Value::Int(i)    => *i != 0,
+            Value::Bool(b)   => *b,
             Value::Float(f)  => *f != 0.0,
             Value::Str(s)    => !s.is_empty(),
             Value::Comp(c)   => c.real!=0.0||c.imag!=0.0,
@@ -246,11 +254,13 @@ impl Value {
             Value::Map(_)    => true,
             Value::Task(_)   => true,
             Value::Enum(_, _) => true,
+            Value::Foreign(_) => true,
         }
     }
     pub fn to_string_repr(&self) -> String {
         match self {
             Value::Int(i)    => i.to_string(),
+            Value::Bool(b)   => b.to_string(),
             Value::Float(f)  => {
                 if f.fract() == 0.0 && f.abs() < 1e15 { format!("{}", *f as i64) }
                 else { format!("{}", f) }
@@ -262,6 +272,7 @@ impl Value {
             // number produced nothing at all.
             Value::Comp(c)   => c.to_display(),
             Value::Task(_)   => "<task>".to_string(),
+            Value::Foreign(r) => r.display(),
             Value::Enum(enum_name, variant) => format!("{}.{}", enum_name, variant),
             Value::Object(o) => format!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
@@ -284,6 +295,7 @@ impl Value {
     pub fn print(&self) {
         match self {
             Value::Int(i)   => print!("{}", i),
+            Value::Bool(b)  => print!("{}", b),
             Value::Float(f) => {
                 if f.fract() == 0.0 && f.abs() < 1e15 { print!("{}", *f as i64); }
                 else { print!("{}", f); }
@@ -293,6 +305,7 @@ impl Value {
             // Bugfix: Comp fell through to the wildcard and printed nothing.
             Value::Comp(c)   => print!("{}", c.to_display()),
             Value::Task(_)   => print!("<task>"),
+            Value::Foreign(r) => print!("{}", r.display()),
             Value::Enum(enum_name, variant) => print!("{}.{}", enum_name, variant),
             Value::Object(o) => print!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
@@ -317,6 +330,7 @@ impl Value {
     pub fn perror(&self) {
         match self {
             Value::Int(i)   => eprint!("{}", i),
+            Value::Bool(b)  => eprint!("{}", b),
             Value::Float(f) => {
                 if f.fract() == 0.0 && f.abs() < 1e15 { eprint!("{}", *f as i64); }
                 else { eprint!("{}", f); }
@@ -326,6 +340,7 @@ impl Value {
             // Bugfix: Comp fell through to the wildcard and printed nothing.
             Value::Comp(c)   => eprint!("{}", c.to_display()),
             Value::Task(_)   => eprint!("<task>"),
+            Value::Foreign(r) => eprint!("{}", r.display()),
             Value::Enum(enum_name, variant) => eprint!("{}.{}", enum_name, variant),
             Value::Object(o) => eprint!("<{} object>", o.borrow().class_name),
             Value::List(l)   => {
@@ -442,6 +457,11 @@ impl Scope {
             }
         }
     }
+    pub fn lookup(scope: &Rc<RefCell<Scope>>, name: &str) -> Option<Value> {
+        let current = scope.borrow();
+        if let Some(entry) = current.vars.get(name) { return Some(entry.val.clone()); }
+        current.parent.as_ref().and_then(|p| Self::lookup(p, name))
+    }
     pub fn get(scope: &Rc<RefCell<Scope>>, name: &str) -> Value {
         let mut cur = Rc::clone(scope);
         loop {
@@ -482,6 +502,7 @@ impl Scope {
 
 pub struct Env {
     pub package_root: PathBuf,
+    bridge: runtime_bridge::BridgeManager,
     pub funcs: HashMap<String, AstNode>,
     pub classes: HashMap<String, AstNode>,
     /// Enum type name -> ordered list of variant names.
@@ -494,6 +515,7 @@ impl Env {
         install_quiet_panic_hook();
         let mut env = Env {
             package_root: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            bridge: runtime_bridge::BridgeManager::default(),
             funcs: HashMap::default(),
             classes: HashMap::default(),
             enums: HashMap::default(),
@@ -829,8 +851,9 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
         NodeType::For => {
             if node.is_method() {
                 let iter = eval(env, node.object.as_ref().unwrap(), self_obj.clone());
-                let items = match iter {
-                    Value::List(ref l) => l.borrow().clone(),
+                let items: Box<dyn Iterator<Item=Value>> = match iter {
+                    Value::Foreign(r) => r.iter(),
+                    Value::List(ref l) => Box::new(l.borrow().clone().into_iter()),
                     _ => { runtime_error(format!("Runtime Error: for-in requires a list")); }
                 };
                 'for_in: for item in items {
@@ -883,7 +906,10 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
         }
         NodeType::MemberAssign => {
             let obj_val = eval(env, node.object.as_ref().unwrap(), self_obj.clone());
-            if let Value::Object(ref obj_rc) = obj_val {
+            if let Value::Foreign(ref remote) = obj_val {
+                let value = eval(env, node.expr.as_ref().unwrap(), self_obj);
+                remote.set(node.name.as_deref().unwrap(), &value);
+            } else if let Value::Object(ref obj_rc) = obj_val {
                 let caller = self_obj.clone();
                 let new_val = eval(env, node.expr.as_ref().unwrap(), self_obj);
                 let name = node.name.as_deref().unwrap();
@@ -927,6 +953,7 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
             let idx = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
             let newval = eval(env, node.expr.as_ref().unwrap(), self_obj);
             match lst {
+                Value::Foreign(r) => r.index_set(&idx, &newval),
                 Value::List(ref l) => {
                     let mut items = l.borrow_mut();
                     let i = idx.as_int() as usize;
@@ -1014,6 +1041,7 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
             let lst = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
             let idx = eval(env, node.right.as_ref().unwrap(), self_obj);
             match lst {
+                Value::Foreign(r) => r.index(&idx),
                 Value::List(ref l) => {
                     let items = l.borrow();
                     let mut i = idx.as_int();
@@ -1052,6 +1080,17 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
             let lv = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
             let rv = eval(env, node.right.as_ref().unwrap(), self_obj);
             let op = node.str_val.as_deref().unwrap();
+            if matches!(lv, Value::Foreign(_)) || matches!(rv, Value::Foreign(_)) {
+                let equal = match (&lv, &rv) {
+                    (Value::Foreign(a), Value::Foreign(b)) => a.same(b),
+                    _ => false,
+                };
+                match op {
+                    "==" => return Value::Int(if equal { 1 } else { 0 }),
+                    "!=" => return Value::Int(if equal { 0 } else { 1 }),
+                    _ => runtime_error(format!("Unsupported foreign object operator '{}'", op)),
+                }
+            }
             let is_comp = matches!(lv, Value::Comp(_)) || matches!(rv, Value::Comp(_));
             if op == "+" {
                 if matches!(lv, Value::Str(_)) || matches!(rv, Value::Str(_)) {
@@ -1209,11 +1248,20 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
                 .map(|a| eval(env, a, self_obj.clone()))
                 .collect();
             let name = node.name.as_deref().unwrap();
+            if let Some(Value::Foreign(remote)) = Scope::lookup(&env.scope, name) {
+                return remote.call(&arg_vals);
+            }
             builtins::eval_builtin_or_func(env, name, arg_vals, self_obj)
         }
 
         NodeType::ObjectCreation => {
             let class_name = node.name.as_deref().unwrap();
+            if !env.classes.contains_key(class_name) {
+                if let Some(Value::Foreign(remote)) = Scope::lookup(&env.scope, class_name) {
+                    let args: Vec<Value> = node.args.iter().map(|a| eval(env, a, self_obj.clone())).collect();
+                    return remote.call(&args);
+                }
+            }
             let cls = env.classes.get(class_name).cloned().unwrap_or_else(|| {
                 runtime_error(format!("Runtime Error: Undefined class '{}'", class_name));
             });
@@ -1260,6 +1308,12 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
             let obj_val = eval(env, node.object.as_ref().unwrap(), self_obj.clone());
             let member_name = node.name.as_deref().unwrap();
             match obj_val {
+                Value::Foreign(remote) => {
+                    if node.is_call() {
+                        let args: Vec<Value> = node.args.iter().map(|a| eval(env, a, self_obj.clone())).collect();
+                        remote.member_call(member_name, &args)
+                    } else { remote.get(member_name) }
+                }
                 // Java-style enum convenience methods: `Color.RED.name()` and
                 // `Color.RED.ordinal()`.
                 Value::Enum(ref enum_name, ref variant) => match member_name {
@@ -1463,8 +1517,13 @@ fn collect_imports(tokens: &[Token]) -> Vec<(String, Option<String>)> {
         if tokens[i].typ == TokenType::Import {
             i += 1;
             if i < tokens.len() {
-                let pkg = tokens[i].value.clone();
+                let mut pkg = tokens[i].value.clone();
                 i += 1;
+                while i + 1 < tokens.len() && tokens[i].typ == TokenType::Dot {
+                    pkg.push('.');
+                    pkg.push_str(&tokens[i+1].value);
+                    i += 2;
+                }
                 let alias = if i < tokens.len() && tokens[i].typ == TokenType::As {
                     i += 1;
                     let a = tokens[i].value.clone();
@@ -1489,7 +1548,10 @@ fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
     // Resolve any builtin imports declared at the top of the package file.
     for (pkg_name, alias) in collect_imports(&tokens) {
         if BUILTIN_MODULE_NAMES.contains(&pkg_name.as_str()) {
-            load_folder_package(env, &pkg_name, alias.as_deref(), debug);
+            if let Err(message) = load_folder_package(env, &pkg_name, alias.as_deref(), debug) {
+                eprintln!("Import Error: {message}");
+                return;
+            }
         } else {
             eprintln!("Import Error: package files may only import built-in modules, not '{}'", pkg_name);
             process::exit(1);
@@ -1515,7 +1577,7 @@ fn load_package_file(env: &mut Env, path: &str, debug: bool, target_pkg: &str) {
     }
 }
 
-fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) {
+fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool) -> Result<(), String> {
     if BUILTIN_MODULE_NAMES.contains(&pkg_name) {
         if let Some(alias_name) = alias {
             let obj_val = Scope::get(&env.scope, pkg_name);
@@ -1526,29 +1588,33 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
         } else if debug {
             println!("[import] Builtin module '{}' loaded flat", pkg_name);
         }
-        return;
+        return Ok(());
     }
 
     // Package names must be plain identifiers: no path traversal.
-    if pkg_name.is_empty() || !pkg_name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
-        eprintln!("Import Error: invalid package name '{}'", pkg_name); process::exit(1);
+    if pkg_name.is_empty() || !pkg_name.split('.').all(|segment| !segment.is_empty() && segment.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')) {
+        return Err(format!("invalid package name '{}'", pkg_name));
     }
-    let init_path = package_manager::package_init_path(&env.package_root, pkg_name)
-        .unwrap_or_else(|msg| { eprintln!("Import Error: {}", msg); process::exit(1); })
-        .display().to_string();
-    let src = fs::read_to_string(&init_path).unwrap_or_else(|err| {
-        eprintln!("Import Error: cannot read '{}' for package '{}': {}", init_path, pkg_name, err);
-        process::exit(1);
-    });
+    let init_path = match package_manager::package_init_path(&env.package_root, pkg_name) {
+        Ok(path) => path.display().to_string(),
+        Err(native_error) => {
+            let value = env.bridge.import(&env.package_root, pkg_name)
+                .map_err(|foreign_error| format!("{native_error}; {foreign_error}"))?;
+            Scope::set_declare(&env.scope, alias.unwrap_or_else(|| pkg_name.rsplit('.').next().unwrap_or(pkg_name)), value, false);
+            return Ok(());
+        }
+    };
+    let src = fs::read_to_string(&init_path).map_err(|err| {
+        format!("cannot read '{}' for package '{}': {}", init_path, pkg_name, err)
+    })?;
     let tokens = tokenize(&src);
     match detect_package(&tokens) {
         Some(ref p) if p == pkg_name => {}
         Some(ref p) => {
-            eprintln!("Import Error: '{}' declares package '{}' but expected '{}'", init_path, p, pkg_name);
-            process::exit(1);
+            return Err(format!("'{}' declares package '{}' but expected '{}'", init_path, p, pkg_name));
         }
         None => {
-            eprintln!("Import Error: '{}' has no package declaration", init_path); process::exit(1);
+            return Err(format!("'{}' has no package declaration", init_path));
         }
     }
     if debug { println!("[import] Loading package '{}' from '{}'", pkg_name, init_path); }
@@ -1586,6 +1652,7 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
             Scope::set_declare(&env.scope, alias_name, Value::Object(ns_obj), false);
         }
     }
+    Ok(())
 }
 
 // ============================================================
@@ -1613,13 +1680,18 @@ pub fn interpret_file(path: &str, debug: bool) {
         process::exit(1);
     }
     for (pkg_name, alias) in &imports {
-        load_folder_package(&mut env, pkg_name, alias.as_deref(), debug);
+        if let Err(message) = load_folder_package(&mut env, pkg_name, alias.as_deref(), debug) {
+            eprintln!("Import Error: {message}");
+            drop(env);
+            process::exit(1);
+        }
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
     if debug { println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
         eprintln!("{}", msg);
+        drop(env);
         process::exit(1);
     }
 }
@@ -1641,13 +1713,18 @@ pub fn interpret(code: &str, debug: bool) {
         process::exit(1);
     }
     for (pkg_name, alias) in &imports {
-        load_folder_package(&mut env, pkg_name, alias.as_deref(), debug);
+        if let Err(message) = load_folder_package(&mut env, pkg_name, alias.as_deref(), debug) {
+            eprintln!("Import Error: {message}");
+            drop(env);
+            process::exit(1);
+        }
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();
     if debug { println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
         eprintln!("{}", msg);
+        drop(env);
         process::exit(1);
     }
 }
@@ -1674,7 +1751,10 @@ pub fn interpret_repl(env: &mut Env, code: &str, debug: bool) {
         return;
     }
     for (pkg_name, alias) in &imports {
-        load_folder_package(env, pkg_name, alias.as_deref(), debug);
+        if let Err(message) = load_folder_package(env, pkg_name, alias.as_deref(), debug) {
+            eprintln!("Import Error: {message}");
+            return;
+        }
     }
     let mut parser = Parser::new(tokens);
     let prog = parser.parse_program();

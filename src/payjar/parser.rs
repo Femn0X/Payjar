@@ -154,8 +154,14 @@ impl Parser {
 
     fn parse_import(&mut self) -> AstNode {
         self.eat(TokenType::Import);
-        let pack = self.cur().value.clone();
+        let mut pack = self.cur().value.clone();
         self.advance();
+        while self.cur().typ == TokenType::Dot {
+            self.advance();
+            pack.push('.');
+            pack.push_str(&self.cur().value);
+            self.eat(TokenType::Identifier);
+        }
         let alias = if self.cur().typ == TokenType::As {
             self.eat(TokenType::As);
             let a = self.cur().value.clone();

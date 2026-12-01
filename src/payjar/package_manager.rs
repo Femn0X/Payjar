@@ -9,7 +9,7 @@ pub fn project_root_for_script(script_path: &Path) -> PathBuf {
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if let Some(parent) = script_path.parent() {
         let candidate = if parent.is_absolute() { parent.to_path_buf() } else { cwd.join(parent) };
-        if candidate.join("config.toml").is_file() {
+        if ["config.toml", "pjpackage.toml", "pjforeign.json", "pjpm.lock"].iter().any(|name| candidate.join(name).is_file()) {
             return candidate;
         }
     }
@@ -56,7 +56,7 @@ fn find_pjpm_script(project_root: &Path) -> Option<PathBuf> {
 /// Called before loading imports, only for projects declaring config dependencies.
 /// `pjpm sync` makes no network requests when the lock and local sources match.
 pub fn sync_config_dependencies(project_root: &Path) -> Result<(), String> {
-    if !has_declared_config_dependencies(project_root)? {
+    if !has_declared_config_dependencies(project_root)? && !project_root.join("pjforeign.json").is_file() {
         return Ok(());
     }
     let script = find_pjpm_script(project_root);
@@ -151,7 +151,7 @@ mod tests {
                   r#"{"packages":[{"name":"Geometry","version":"1.0.1"}]}"#).unwrap();
         let mut env = super::super::Env::new();
         env.package_root = dir.path().to_path_buf();
-        super::super::load_folder_package(&mut env, "Geometry", None, false);
+        super::super::load_folder_package(&mut env, "Geometry", None, false).unwrap();
         assert!(env.funcs.contains_key("hypot"));
     }
 
