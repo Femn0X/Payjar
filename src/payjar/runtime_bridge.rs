@@ -282,6 +282,7 @@ fn encode(worker: &Shared, value: &Value, depth: usize) -> Result<Json> {
     if depth > 64 { return Err("Cyclic or deeply nested Payjar value".into()); }
     Ok(match value {
         Value::Null => Json::Null,
+        Value::Bool(b) => json!(b),
         Value::Int(i) => json!({"int":i.to_string()}),
         Value::Float(f) if f.is_finite() => json!(f),
         Value::Str(s) => json!(s),
@@ -295,7 +296,7 @@ fn encode(worker: &Shared, value: &Value, depth: usize) -> Result<Json> {
 fn decode(worker: &Shared, value: Json) -> Result<Value> {
     Ok(match value {
         Json::Null => Value::Null,
-        Json::Bool(b) => Value::Int(if b { 1 } else { 0 }),
+        Json::Bool(b) => Value::Bool(b),
         Json::String(s) => Value::Str(s),
         Json::Number(n) => Value::Float(n.as_f64().ok_or("Invalid foreign number")?),
         Json::Object(ref o) if o.contains_key("int") => Value::Int(o["int"].as_str()
