@@ -75,7 +75,7 @@ impl Worker {
         let script = file.into_temp_path();
         let executable = std::env::var_os(adapter.override_env())
             .unwrap_or_else(|| adapter.executable().into());
-        let mut child = Command::new(&executable).arg(&script).arg(root)
+        let mut child = Command::new(&executable).arg(&*script).arg(root)
             .current_dir(project).stdin(Stdio::piped()).stdout(Stdio::piped())
             .stderr(Stdio::inherit()).spawn().map_err(|e| format!(
                 "Cannot start {} runtime ({:?}): {}. Install {} or set {}.",
@@ -262,7 +262,7 @@ fn encode(worker: &Shared, value: &Value, depth: usize) -> Result<Json> {
 fn decode(worker: &Shared, value: Json) -> Result<Value> {
     Ok(match value {
         Json::Null => Value::Null,
-        Json::Bool(b) => Value::Int(i64::from(b)),
+        Json::Bool(b) => Value::Int(if b { 1 } else { 0 }),
         Json::String(s) => Value::Str(s),
         Json::Number(n) => Value::Float(n.as_f64().ok_or("Invalid foreign number")?),
         Json::Object(ref o) if o.contains_key("int") => Value::Int(o["int"].as_str()
