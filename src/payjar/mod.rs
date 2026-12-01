@@ -1508,8 +1508,13 @@ fn collect_imports(tokens: &[Token]) -> Vec<(String, Option<String>)> {
         if tokens[i].typ == TokenType::Import {
             i += 1;
             if i < tokens.len() {
-                let pkg = tokens[i].value.clone();
+                let mut pkg = tokens[i].value.clone();
                 i += 1;
+                while i + 1 < tokens.len() && tokens[i].typ == TokenType::Dot {
+                    pkg.push('.');
+                    pkg.push_str(&tokens[i+1].value);
+                    i += 2;
+                }
                 let alias = if i < tokens.len() && tokens[i].typ == TokenType::As {
                     i += 1;
                     let a = tokens[i].value.clone();
@@ -1578,7 +1583,7 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
     }
 
     // Package names must be plain identifiers: no path traversal.
-    if pkg_name.is_empty() || !pkg_name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+    if pkg_name.is_empty() || !pkg_name.split('.').all(|segment| !segment.is_empty() && segment.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')) {
         return Err(format!("invalid package name '{}'", pkg_name));
     }
     let init_path = match package_manager::package_init_path(&env.package_root, pkg_name) {
@@ -1586,7 +1591,7 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
         Err(native_error) => {
             let value = env.bridge.import(&env.package_root, pkg_name)
                 .map_err(|foreign_error| format!("{native_error}; {foreign_error}"))?;
-            Scope::set_declare(&env.scope, alias.unwrap_or(pkg_name), value, false);
+            Scope::set_declare(&env.scope, alias.unwrap_or_else(|| pkg_name.rsplit('.').next().unwrap_or(pkg_name)), value, false);
             return Ok(());
         }
     };
