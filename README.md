@@ -184,6 +184,132 @@ To run an example, declare it as a binary target in a project `config.toml` (the
 
 ---
 
+## Foreign-language runtime bridge (experimental)
+
+Payjar can import installed Python, Node.js and Lua packages without package-specific
+wrapper code. Native Payjar modules and built-in modules retain import priority.
+
+From a project directory:
+
+```bash
+python3 /path/to/Payjar/pjpm.py init
+python3 /path/to/Payjar/pjpm.py add pygame
+python3 /path/to/Payjar/pjpm.py add npm:lodash
+```
+
+PJPM first checks the Payjar registry. When a package is absent there, it uses
+actual PyPI/npm metadata (and LuaRocks search when available). If more than one
+registry has the name, choose explicitly with `python:NAME`, `npm:NAME` or
+`lua:NAME`. For example, `pjpm add python:pygame` selects PyPI unambiguously.
+Exact version selection uses `NAME@VERSION`. Use `--as ALIAS` for a Payjar
+identifier and `--module MODULE` when distribution and import names differ.
+For instance, `pjpm add lua:luafilesystem --as lfs --module lfs`.
+
+The new `pjforeign.json` project declaration records foreign dependencies.
+Keep it with your project; `pjpm install` restores the runtime trees, while
+`pjpm sync` verifies installed trees when their import metadata matches; a missing foreign cache requires an explicit `pjpm install` to avoid implicit build execution.
+Foreign package files and the installed import index live under `.pjpm/foreign/`
+and `.pjpm/foreign.json`. Payjar registry packages retain the existing
+`.pjpm/packages/<name>/<version>` layout and native lockfile. Registry packages
+with Python build metadata, npm package.json, or one Lua rockspec can also be
+provisioned with a per-package runtime tree. Registry package authors can use
+`[runtime].module` to specify the actual import name.
+
+Example `program.pj`:
+
+```text
+import pygame;
+import lodash as ld;
+
+public class main(@self) {
+    pygame.init();
+    let screen: Any = pygame.display.set_mode([800, 600]);
+    pygame.display.set_caption("Payjar");
+    let rect: Any = pygame.Rect(10, 20, 100, 50);
+    rect.x = 30;
+    println(rect.x);
+    println(ld.chunk([1, 2, 3, 4], 2));
+    pygame.quit();
+}
+```
+
+Run from the project directory with the built Payjar executable, or
+`cargo run --manifest-path /path/to/Payjar/Cargo.toml -- program.pj`.
+When needed, set `PAYJAR_PJPM` to the absolute path to pjpm.py.
+
+Python standard library modules can also be imported directly (except when
+a native module of the same name takes precedence):
+```text
+import urllib.parse as urls;
+public class main(@self) {
+    println(urls.urlparse("https://example.com").hostname);
+}
+```
+
+### Runtimes and protocol
+
+| Language | Runtime and package manager | Override executable |
+| --- | --- | --- |
+| Python | Python 3.11+ and pip | PAYJAR_PYTHON |
+| JavaScript | Node.js 22+ and npm | PAYJAR_NODE |
+| Lua | Lua 5.3/5.4 and LuaRocks; PJPM installs dkjson | PAYJAR_LUA |
+
+Install the runtime/toolchain if `pjpm doctor` reports it missing. Lua
+native rocks may also require the matching Lua development headers and a
+C compiler. Native Python extensions require a compatible interpreter and
+platform wheel or build tools. Keep PJPM and Payjar on the same Python executable.
+No system-wide package installation is necessary.
+
+The `foreign-runtime` Cargo feature (enabled by the default `native-cli` feature) is native-only. Restricted SDK engines, browser WASM and WASI cannot spawn these workers. The explicit `HostPackages` callback registry is a separate capability.
+
+The Rust bridge uses one persistent worker per language and installation
+tree, with request IDs, JSON lines, a 30-second request timeout, and child
+process cleanup. Ordinary Python output and Node console output are redirected
+to stderr; workers send protocol replies on stdout. Runtime exceptions become
+Payjar runtime errors, which can be caught using `try { ... } except(e) { ... }`.
+
+Primitives cross the wire by value. Integers are encoded as decimal strings to
+preserve i64 precision. Foreign modules, functions, objects, lists, and maps
+use remote references, preserving identity within the same worker. Payjar lists
+and string-keyed maps are passed by value. Remote objects support attribute and
+index access/assignment, method calls, length, and lazy iteration.
+`typeOf` returns `foreign` for handles and `bool` for foreign booleans.
+Use `Any` for dynamically typed results. Dotted imports use the adapter's
+submodule naming convention.
+
+This is not a security sandbox: package installation and execution can run
+third-party code with your account's permissions. Install packages you trust.
+The current implementation does not automatically install system runtimes,
+resolve versions across different foreign package managers, or provide
+Python keyword arguments, arbitrary Payjar callbacks, cross-worker object
+passing, a native ABI adapter, or adapters for all other languages. Lua
+uses zero-based Payjar indexing mapped to one-based Lua arrays; Lua methods
+that require a self argument need that argument explicitly. Node supports
+CommonJS and ES classes; ESM-only package resolution is limited. Objects
+remain in the worker's handle table until shutdown.
+
+To add a language, implement the RuntimeAdapter descriptor in
+`src/payjar/runtime_bridge.rs`, supply a worker implementing the same
+request operations, and extend PJPM's package-manager integration.
+The evaluator does not need language-specific branches.
+
+### Troubleshooting and tests
+
+- Missing package: use `pjpm add` with the correct registry prefix and import
+  alias; check `.pjpm/foreign.json`.
+- Missing runtime: install the tool from the table above and set the
+  corresponding override if it is not on PATH.
+- Foreign exception: inspect the error's runtime and exception message.
+- Test using `cargo fmt`, `cargo check`, `cargo test`,
+  `python -m unittest discover -s tests -v`, and, after `cargo build`,
+  `python tests/foreign_bridge_e2e.py`. The latter installs real third-party
+  packages in a temporary project. Set `PAYJAR_TEST_LUA=1` when LuaRocks is
+  available. The Foreign runtime bridge CI workflow runs these on Linux,
+  Windows and macOS (Lua integration enabled on Linux).
+
+---
+
+
 ## React IDE
 
 The subdirectory `react-ide/` contains a browser‑based editor built with React and Monaco. To launch it:

@@ -57,6 +57,9 @@ fn val_to_json(v: &Value, depth: usize) -> serde_json::Value {
     }
     match v {
         Value::Int(i)   => serde_json::Value::Number(serde_json::Number::from(*i)),
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+        Value::Foreign(_) => crate::payjar::sdk::fail("json: foreign handles cannot be serialized implicitly".into()),
         Value::Float(f) => serde_json::Number::from_f64(*f)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),

@@ -9,7 +9,7 @@ const BUNDLED_PJPM: &str = include_str!("../../pjpm.py");
 
 fn is_project(root: &Path) -> bool {
     root.join("pjpackage.toml").is_file() || root.join("package.toml").is_file()
-        || root.join("config.toml").is_file()
+        || root.join("config.toml").is_file() || root.join("pjforeign.json").is_file()
 }
 
 pub fn project_root_for_script(script_path: &Path) -> PathBuf {
@@ -65,7 +65,7 @@ fn sync_with(project_root: &Path, python: &std::ffi::OsStr, override_path: Optio
 /// Synchronize explicitly declared project dependencies before native execution.
 /// This never runs package build scripts. A complete lock/cache stays offline.
 pub fn sync_config_dependencies(project_root: &Path) -> Result<(), String> {
-    if !has_declared_config_dependencies(project_root)? { return Ok(()); }
+    if !has_declared_config_dependencies(project_root)? && !project_root.join("pjforeign.json").is_file() { return Ok(()); }
     let python = env::var_os("PAYJAR_PYTHON")
         .unwrap_or_else(|| if cfg!(windows) { "python".into() } else { "python3".into() });
     let override_path = env::var_os("PAYJAR_PJPM").map(PathBuf::from);
@@ -136,6 +136,14 @@ fn explicit_local_packages(root: &Path, found: &mut std::collections::BTreeMap<S
         stack.pop();
     }
     Ok(())
+}
+
+/// Only a missing package (or an explicitly foreign registry package) may
+/// fall through to a foreign adapter. Invalid native manifests are errors.
+#[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+pub fn foreign_fallback_allowed(error: &str) -> bool {
+    error.contains("not found locally") || error.contains("has no Payjar init.pj")
+        || error.contains("direct import requires a Payjar library")
 }
 
 pub fn package_init_path(project_root: &Path, name: &str) -> Result<PathBuf, String> {
@@ -218,7 +226,7 @@ mod tests {
                   r#"{"packages":[{"name":"Geometry","version":"1.0.1"}]}"#).unwrap();
         let mut env = super::super::Env::new();
         env.package_root = dir.path().to_path_buf();
-        super::super::load_folder_package(&mut env, "Geometry", None, false);
+        super::super::load_folder_package(&mut env, "Geometry", None, false).unwrap();
         assert!(env.funcs.contains_key("hypot"));
     }
 

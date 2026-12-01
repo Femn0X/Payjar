@@ -161,3 +161,18 @@ The gated release workflow now records the verified exact-commit main CI run IDs
 C engine ownership is now tracked on the creating thread and an exclusive lease is acquired before dereferencing an engine pointer. Reentrant run/reset/configure/limit operations return invalid argument; freeing an active engine is ignored. The compiled C callback regression tests these cases. This does not validate caller buffers, result pointers, or stale handles whose addresses have been reused. Source/input/path length limits are checked before reading C buffers. Host JSON conversion now limits cumulative string/key bytes to 8 MiB before cloning, in addition to the prior node/depth limits. Native HTTP response headers have a total 64 KiB cap and require complete CRLF lines; curl URL glob expansion is disabled. Local/private destinations are intentionally still available to the trusted native CLI, not the SDK. No scanner exemptions have been added.
 
 PJPM's existing installation path also receives narrowly scoped safety fixes: registry responses have download caps, cache ancestors and marker symlinks are rejected, archive member paths must be portable and symlink entries and duplicate file targets are rejected. Validation happens before replacement of the installed version. This is not a full package-manager redesign or protection against concurrent malicious local filesystem mutation. Cached source markers are not per-file integrity proofs.
+
+
+## Foreign runtime bridge reconciliation (PR #32)
+
+The native CLI's external language runtime manager is enabled by the new
+`foreign-runtime` Cargo feature (native-host + tempfile). The remote value
+variant and evaluator dispatch are excluded from headless and WASM builds.
+Restricted SDK sessions explicitly deny native import, worker startup and
+worker requests, even in a native-feature build. HostPackages remains an
+explicit host callback capability, not a way to discover or launch runtimes.
+PJPM keeps foreign metadata separate from native locks; implicit sync checks
+foreign cache readiness but does not execute foreign package build commands.
+Explicit add/install/update can provision runtime packages. This is not a
+sandbox and foreign code must be trusted. Reconciled CI and Perch review
+are required before merge or release.

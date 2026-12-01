@@ -909,18 +909,270 @@ def change_dependency(name, constraint, approve_build=False):
     except Exception:
         atomic_write(path, old_text)
         raise
-    build_dependencies(records, approve_build)
+    build_dependencies(records, approve_build, foreign_approved=constraint is not None)
+
+
+# Foreign dependencies are managed by their own package managers, not by the
+# Payjar source registry's SemVer solver. Keep a project declaration and an
+# installed import index separate from the existing native lockfile.
+FOREIGN_MANIFEST = Path("pjforeign.json")
+FOREIGN_INDEX = Path(".pjpm/foreign.json")
+FOREIGN_ROOT = Path(".pjpm/foreign")
+FOREIGN_LANGUAGES = {"python", "javascript", "lua"}
+FOREIGN_PREFIXES = {"python": "python", "pypi": "python",
+                    "npm": "javascript", "node": "javascript",
+                    "javascript": "javascript", "lua": "lua", "luarocks": "lua"}
+
+
+def foreign_name(name, language):
+    if language == "javascript" and isinstance(name, str) and re.fullmatch(r"@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*", name):
+        return name
+    return safe_name(name)
+
+
+def read_foreign(path=FOREIGN_MANIFEST):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise PjpmError(f"unsafe foreign metadata path: {path}")
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise PjpmError(f"invalid {path}: expected an object")
+    for alias, record in data.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", alias):
+            raise PjpmError(f"invalid foreign import alias: {alias!r}")
+        if not isinstance(record, dict) or record.get("language") not in FOREIGN_LANGUAGES:
+            raise PjpmError(f"{alias}: unsupported foreign language")
+        foreign_name(record.get("name"), record["language"])
+        if record.get("version") is not None:
+            safe_version(record["version"])
+        module = record.get("module")
+        if module is not None and (not isinstance(module, str) or not re.fullmatch(r"[A-Za-z0-9_@.-]+(?:/[A-Za-z0-9_@.-]+)*", module)
+                                   or any(part in (".", "..") for part in module.split("/"))):
+            raise PjpmError(f"{alias}: invalid module name")
+    return data
+
+
+def write_foreign(path, records):
+    atomic_write(path, json.dumps(records, indent=2, sort_keys=True) + "\n")
+
+def tool_required(executable, instruction):
+    found = shutil.which(executable)
+    if not found:
+        raise PjpmError(f"required runtime/tool not found: {executable}; {instruction}")
+    return found
+
+
+def run_foreign(vector, instruction, cwd=None):
+    vector = [tool_required(vector[0], instruction), *vector[1:]]
+    if subprocess.run(vector, check=False, cwd=cwd).returncode:
+        raise PjpmError(f"foreign package installation failed using {vector[0]}")
+
+
+def lua_rocks_command():
+    lua = tool_required(os.environ.get("PAYJAR_LUA", "lua"), "install Lua 5.3+")
+    try:
+        version = subprocess.check_output([lua, "-e", "io.write(_VERSION)"], text=True, timeout=10).strip()
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise PjpmError(f"unable to inspect Lua runtime: {exc}") from exc
+    if version not in ("Lua 5.3", "Lua 5.4"):
+        raise PjpmError(f"{version}: runtime bridge requires Lua 5.3 or 5.4")
+    return ["luarocks", "--lua-version=" + version.split()[1]]
+
+
+def discover_foreign(name):
+    """Use actual registry metadata; never guess a language from a name."""
+    safe_name(name)
+    quoted = urllib.parse.quote(name, safe="")
+    matches = []
+    for language, url in (("python", f"https://pypi.org/pypi/{quoted}/json"),
+                          ("javascript", f"https://registry.npmjs.org/{quoted}/latest")):
+        raw = http(url, missing_ok=True)
+        if raw is not None:
+            data = json.loads(raw)
+            info = data.get("info", {}) if language == "python" else data
+            if info.get("name") and info.get("version"):
+                matches.append(language)
+    if shutil.which("luarocks") and not matches:
+        result = subprocess.run(["luarocks", "search", "--porcelain", name],
+                                capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode == 0 and any(line.split()[:1] == [name] for line in result.stdout.splitlines()):
+            matches.append("lua")
+    if len(matches) > 1:
+        raise PjpmError(f"{name} exists in multiple registries; use python:{name}, npm:{name} or lua:{name}")
+    if not matches:
+        raise PjpmError(f"no package metadata found for {name}; use lua:{name} with LuaRocks or an explicit registry prefix")
+    return matches[0]
+
+
+def foreign_spec(spec, language=None):
+    if ":" in spec:
+        prefix, spec = spec.split(":", 1)
+        if prefix not in FOREIGN_PREFIXES:
+            raise PjpmError(f"unknown foreign registry: {prefix}")
+        language = FOREIGN_PREFIXES[prefix]
+    if "@" in spec[1:]:
+        name, version = spec.rsplit("@", 1)
+        version = safe_version(version)
+    else:
+        name, version = spec, None
+    language = language or discover_foreign(name)
+    return foreign_name(name, language), language, version
+
+
+def python_import_metadata(root, name):
+    from importlib.metadata import distributions
+    normalized = lambda value: re.sub(r"[-_.]+", "-", value).lower()
+    for dist in distributions(path=[str(root)]):
+        if normalized(dist.metadata.get("Name", "")) != normalized(name):
+            continue
+        top = (dist.read_text("top_level.txt") or "").split()
+        if not top:
+            for file in dist.files or []:
+                parts = file.parts
+                if len(parts) == 1 and parts[0].endswith(".py"):
+                    top.append(parts[0][:-3])
+                elif len(parts) >= 2 and parts[1] == "__init__.py":
+                    top.append(parts[0])
+        return dist.version, sorted(set(t for t in top if t.isidentifier()))
+    raise PjpmError(f"pip installed no distribution metadata for {name}")
+
+
+def install_foreign(records):
+    # Rebuild the runtime trees together, so removing one dependency does not
+    # accidentally delete a dependency shared by another package.
+    project = Path.cwd().resolve()
+    for path in (Path(".pjpm"), FOREIGN_ROOT, FOREIGN_INDEX, FOREIGN_MANIFEST):
+        if path.is_symlink() or (path.exists() and not path.resolve().is_relative_to(project)):
+            raise PjpmError(f"unsafe foreign installation path: {path}")
+    FOREIGN_ROOT.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=".foreign-stage-", dir=FOREIGN_ROOT.parent))
+    installed = {alias: dict(record) for alias, record in records.items()}
+    backup = stage.with_name(stage.name + "-old")
+    try:
+        for language in sorted(FOREIGN_LANGUAGES):
+            selected = {alias: r for alias, r in installed.items() if r["language"] == language}
+            if not selected:
+                continue
+            root = (stage / language).resolve()
+            root.mkdir()
+            if language == "python":
+                python = os.environ.get("PAYJAR_PYTHON", sys.executable)
+                requirements = [r["name"] + ("==" + r["version"] if r.get("version") else "") for r in selected.values()]
+                run_foreign([python, "-m", "pip", "install", "--target", str(root), *requirements],
+                            "install Python 3.11+ with pip")
+                for r in selected.values():
+                    version, modules = python_import_metadata(root, r["name"])
+                    r["version"] = version
+                    if not r.get("module"):
+                        expected = r["name"].replace("-", "_").replace(".", "_")
+                        if expected in modules or not modules:
+                            r["module"] = expected
+                        elif len(modules) == 1:
+                            r["module"] = modules[0]
+                        else:
+                            raise PjpmError(f"{r['name']} exports multiple modules; use --module NAME")
+            elif language == "javascript":
+                tool_required(os.environ.get("PAYJAR_NODE", "node"), "install Node.js")
+                (root / "package.json").write_text('{"private":true}', encoding="utf-8")
+                requirements = [r["name"] + ("@" + r["version"] if r.get("version") else "") for r in selected.values()]
+                run_foreign(["npm", "install", "--prefix", str(root), "--save-exact", *requirements],
+                            "install Node.js with npm")
+                for r in selected.values():
+                    pkg = json.loads((root / "node_modules" / r["name"] / "package.json").read_text(encoding="utf-8"))
+                    r["version"] = safe_version(pkg["version"])
+                    r["module"] = r.get("module") or pkg["name"]
+            else:
+                tool_required(os.environ.get("PAYJAR_LUA", "lua"), "install Lua 5.3+")
+                run_foreign([*lua_rocks_command(), "--tree", str(root), "install", "dkjson"], "install LuaRocks")
+                for r in selected.values():
+                    run_foreign([*lua_rocks_command(), "--tree", str(root), "install", r["name"],
+                                 *([r["version"]] if r.get("version") else [])], "install LuaRocks")
+                    r["module"] = r.get("module") or r["name"]
+                    # LuaRocks keeps installed versions in its rock manifest tree.
+                    if not r.get("version"):
+                        versions = sorted(p.name for p in (root / "lib/luarocks").glob("rocks-*/*/*")
+                                          if p.parent.name == r["name"] and p.is_dir())
+                        if len(versions) == 1:
+                            r["version"] = safe_version(versions[0])
+        if FOREIGN_ROOT.exists():
+            FOREIGN_ROOT.rename(backup)
+        try:
+            stage.rename(FOREIGN_ROOT)
+            write_foreign(FOREIGN_INDEX, installed)
+        except Exception:
+            if FOREIGN_ROOT.exists():
+                shutil.rmtree(FOREIGN_ROOT)
+            if backup.exists():
+                backup.rename(FOREIGN_ROOT)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
+        return installed
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def foreign_ready():
+    records = read_foreign()
+    cached = read_foreign(FOREIGN_INDEX)
+    if cached != records:
+        return False
+    if FOREIGN_ROOT.is_symlink():
+        return False
+    return all((FOREIGN_ROOT / r["language"]).is_dir() and
+               not (FOREIGN_ROOT / r["language"]).is_symlink()
+               for r in records.values())
+
+
+def require_foreign_ready():
+    if not foreign_ready():
+        raise PjpmError("foreign dependency cache is incomplete; run pjpm install explicitly (package managers may execute build code)")
+
+
+def sync_foreign(force=False):
+    if not FOREIGN_MANIFEST.exists():
+        return
+    records = read_foreign()
+    if force or not foreign_ready():
+        write_foreign(FOREIGN_MANIFEST, install_foreign(records))
+
+def add_foreign(args, language=None):
+    name, language, version = foreign_spec(args.package, language)
+    alias = getattr(args, "alias", None) or name.rsplit("/", 1)[-1].replace("-", "_").replace(".", "_")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", alias):
+        raise PjpmError("use --as NAME to set a valid Payjar identifier")
+    module = getattr(args, "module", None)
+    if module and (not re.fullmatch(r"[A-Za-z0-9_@.-]+(?:/[A-Za-z0-9_@.-]+)*", module)
+                   or any(part in (".", "..") for part in module.split("/"))):
+        raise PjpmError("invalid module name")
+    records = read_foreign()
+    records[alias] = {"name": name, "language": language, "version": version, "module": module}
+    write_foreign(FOREIGN_MANIFEST, install_foreign(records))
+    print(f"installed foreign package {name} [{language}], import {alias};")
+
 
 
 def cmd_add(args):
-    name, constraint = parse_spec(args.package)
     if not any(Path(filename).exists() for filename in (CONFIG, MANIFEST, LEGACY, "init.pj")):
         raise PjpmError(
             "pjpm add needs a project manifest in the current directory. "
             "Create a separate project directory, run 'pjpm init' there, "
             f"then run 'pjpm add {args.package}'."
         )
-    change_dependency(name, constraint, getattr(args, "approve_build", False))
+    manifest = load_manifest()
+    if manifest["format"] not in ("v2", "config"):
+        raise PjpmError("pjpm add requires a project config.toml or v2 manifest; run pjpm init")
+    if ":" in args.package:
+        return add_foreign(args)
+    name, constraint = parse_spec(args.package)
+    try:
+        change_dependency(name, constraint, getattr(args, "approve_build", False))
+    except PjpmError as error:
+        # Never route a missing transitive package or registry transport error
+        # to an unrelated foreign package manager.
+        if f"package {name!r} has no manifest or init.pj" not in str(error):
+            raise
+        return add_foreign(args)
     print(f"added {name}@{constraint}")
 
 def lock_write(new_records, replace_all=False, requirements=None):
@@ -940,20 +1192,84 @@ def cmd_install(args):
     roots = remote_dependencies(project_dependencies())
     if getattr(args, "offline", False):
         return verify_offline(roots, args)
+    runtime_sync = getattr(args, "_runtime_sync", False)
+    if not runtime_sync:
+        sync_foreign(force=True)
     records = install_graph(roots, locked_records())
     lock_write(records, replace_all=True, requirements=roots)
-    build_dependencies(records, getattr(args, "approve_build", False))
+    build_dependencies(records, getattr(args, "approve_build", False), foreign_approved=not runtime_sync)
     print(f"installed {len(records)} package(s), including transitive dependencies")
 
 
-def build_dependencies(records, approved=False):
-    """Build Cargo dependencies in lock order; Cargo handles incremental caching."""
-    if not approved:
+def prepare_registry_bridge(root, manifest):
+    """Provision a registry package that declares a supported foreign language."""
+    if (root / "init.pj").is_file():
+        return
+    language = FOREIGN_PREFIXES.get(manifest["language"], manifest["language"])
+    if language not in FOREIGN_LANGUAGES:
+        return
+    project = Path.cwd().resolve()
+    root = root.resolve()
+    if not root.is_relative_to(project / ".pjpm/packages"):
+        raise PjpmError("registry runtime directory escapes package cache")
+    marker = root / ".pjpm-bridge.json"
+    dest = root / ".pjpm-runtime"
+    if marker.is_symlink() or dest.is_symlink():
+        raise PjpmError(f"unsafe registry runtime path: {root}")
+    if marker.is_file() and dest.is_dir():
+        return
+    module = manifest["runtime"].get("module") or manifest["raw"].get("runtime", {}).get("module")
+    stage = Path(tempfile.mkdtemp(prefix=".runtime-", dir=root.parent)).resolve()
+    try:
+        if language == "python":
+            if (root / "pyproject.toml").is_file() or (root / "setup.py").is_file():
+                run_foreign([os.environ.get("PAYJAR_PYTHON", sys.executable), "-m", "pip",
+                             "install", "--target", str(stage), str(root)], "install Python with pip")
+                if not module:
+                    _, modules = python_import_metadata(stage, manifest["name"])
+                    expected = manifest["name"].replace("-", "_").replace(".", "_")
+                    if expected in modules or not modules:
+                        module = expected
+                    elif len(modules) == 1:
+                        module = modules[0]
+                    else:
+                        raise PjpmError(f"{manifest['name']}: set [runtime].module in package metadata")
+            else:
+                raise PjpmError(f"{manifest['name']}: Python package needs pyproject.toml or setup.py")
+        elif language == "javascript":
+            pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+            module = module or pkg["name"]
+            tool_required(os.environ.get("PAYJAR_NODE", "node"), "install Node.js")
+            (stage / "package.json").write_text('{"private":true}', encoding="utf-8")
+            run_foreign(["npm", "install", "--prefix", str(stage), str(root)], "install Node.js with npm")
+        else:
+            tool_required(os.environ.get("PAYJAR_LUA", "lua"), "install Lua 5.3+")
+            rockspecs = sorted(root.glob("*.rockspec"))
+            if len(rockspecs) != 1:
+                raise PjpmError(f"{manifest['name']}: expected exactly one LuaRocks rockspec")
+            run_foreign([*lua_rocks_command(), "--tree", str(stage), "install", "dkjson"], "install LuaRocks")
+            run_foreign([*lua_rocks_command(), "--tree", str(stage), "make", str(rockspecs[0])], "install LuaRocks", cwd=root)
+            module = module or manifest["name"]
+        if not isinstance(module, str) or not re.fullmatch(r"[A-Za-z0-9_@.-]+(?:/[A-Za-z0-9_@.-]+)*", module):
+            raise PjpmError("invalid [runtime].module")
+        if dest.exists():
+            shutil.rmtree(dest)
+        stage.rename(dest)
+        write_foreign(marker, {"language": language, "module": module})
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def build_dependencies(records, approved=False, foreign_approved=False):
+    """Only explicit installation commands may execute foreign package builds."""
+    if not approved and not foreign_approved:
         return
     for record in records:
-        root = Path(".pjpm/packages") / safe_name(record["name"]) / safe_version(record["version"])
+        root = checked_cache_directory(safe_name(record["name"]), safe_version(record["version"]))
         manifest = load_manifest(root)
-        if manifest["language"] != "rust":
+        if foreign_approved or approved:
+            prepare_registry_bridge(root, manifest)
+        if manifest["language"] != "rust" or not approved:
             continue
         build = manifest["build"]
         if build.get("adapter", "cargo") not in ("cargo", "rust"):
@@ -967,7 +1283,8 @@ def build_dependencies(records, approved=False):
 
 
 def cmd_sync(args):
-    """Fast runtime sync: install only when declared dependencies or cached sources changed."""
+    """Sync native sources; never implicitly execute foreign package builds."""
+    require_foreign_ready()
     roots = remote_dependencies(project_dependencies())
     if getattr(args, "offline", False):
         return verify_offline(roots, args)
@@ -976,12 +1293,23 @@ def cmd_sync(args):
             lock_write([], replace_all=True, requirements={})
         return
     if not packages_ready(roots):
-        cmd_install(args)
+        runtime_args = argparse.Namespace(**vars(args))
+        runtime_args._runtime_sync = True
+        cmd_install(runtime_args)
     else:
         build_dependencies(read_lock().get("packages", []), getattr(args, "approve_build", False))
 
 
 def cmd_update(args):
+    foreign = read_foreign()
+    if args.package in foreign:
+        foreign[args.package]["version"] = None
+        write_foreign(FOREIGN_MANIFEST, install_foreign(foreign))
+        return
+    if not args.package and foreign:
+        for record in foreign.values():
+            record["version"] = None
+        write_foreign(FOREIGN_MANIFEST, install_foreign(foreign))
     roots = remote_dependencies(project_dependencies())
     locked = {}
     if args.package:
@@ -992,12 +1320,18 @@ def cmd_update(args):
         locked.pop(name, None)
     records = install_graph(roots, locked)
     lock_write(records, replace_all=True, requirements=roots)
-    build_dependencies(records, getattr(args, "approve_build", False))
+    build_dependencies(records, getattr(args, "approve_build", False), foreign_approved=True)
     print(f"updated {len(records)} package(s)")
 
 
 def cmd_remove(args):
     name = safe_name(args.package)
+    foreign = read_foreign()
+    if name in foreign:
+        del foreign[name]
+        write_foreign(FOREIGN_MANIFEST, install_foreign(foreign))
+        print(f"removed foreign package {name}")
+        return
     change_dependency(name, None)
     print(f"removed {name} from project dependencies; cached sources retained")
 
@@ -1007,13 +1341,14 @@ def offline_status():
     remote, local = dependency_graph_inputs(declarations)
     lock = read_lock()
     records = lock.get("packages", [])
-    ready = packages_ready(remote) if remote else not records
+    ready = (packages_ready(remote) if remote else not records) and foreign_ready()
     return {
         "project": Path.cwd().name,
         "ready": ready,
         "declared": dict(sorted(declarations.items())),
         "local": sorted(local),
         "locked": records,
+        "foreign": read_foreign(),
     }
 
 
@@ -1037,13 +1372,19 @@ def cmd_status(args):
             rendered = constraint.get("path") if isinstance(constraint, dict) else constraint
             print(f"  {name}  {rendered}" + (" (local)" if name in state["local"] else ""))
         print(f"Locked packages: {len(state['locked'])}")
+        print(f"Foreign packages: {len(state['foreign'])}")
     if args.check and not state["ready"]:
         raise PjpmError("dependency state is not ready")
 
 
 def cmd_list(args):
     base=Path(".pjpm/packages")
-    if not base.exists(): print("No packages installed."); return
+    foreign = read_foreign(FOREIGN_INDEX)
+    for alias, record in sorted(foreign.items()):
+        print(f"{alias} {record.get('version') or 'unversioned'} [{record['language']}]")
+    if not base.exists():
+        if not foreign: print("No packages installed.")
+        return
     for p in sorted(base.glob("*/*")):
         if p.is_dir(): print(f"{p.parent.name} {p.name}")
 
@@ -1103,7 +1444,7 @@ def cmd_run(args):
     if code: raise PjpmError(f"program exited with code {code}")
 
 def cmd_doctor(args):
-    for tool in ("python3","node","cargo","go","java","cmake","PJC"):
+    for tool in ("python3","node","npm","lua","luarocks","cargo","go","java","cmake","PJC"):
         print(f"{tool}: {shutil.which(tool) or 'not found'}")
     print(f"Python: {sys.version.split()[0]} (pjpm requires 3.11+)")
 
@@ -1291,8 +1632,10 @@ def make_parser():
     p = command("create", cmd_create, "Create a new project directory with a starter source file")
     p.add_argument("name")
     project_options(p)
-    p = command("add", cmd_add, "Add and install a dependency (NAME[@CONSTRAINT])")
+    p = command("add", cmd_add, "Add and install a dependency (NAME[@CONSTRAINT] or registry:NAME)")
     p.add_argument("package")
+    p.add_argument("--as", dest="alias")
+    p.add_argument("--module")
     build_option(p)
     for name, handler, help_text in [
         ("install", cmd_install, "Resolve and install project dependencies"),

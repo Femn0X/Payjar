@@ -61,6 +61,7 @@ fn to_json(value: &Value, depth: usize, budget: &mut Budget) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Int(n) => Json::Number(Number::from(*n)),
+        Value::Bool(b) => Json::Bool(*b),
         Value::Float(n) => Json::Number(Number::from_f64(*n).unwrap_or_else(|| error("hostCall: non-finite number"))),
         Value::Str(s) => { budget.text(s.len()); Json::String(s.clone()) },
         Value::List(items) => Json::Array(items.borrow().iter().map(|v| to_json(v, depth+1, budget)).collect()),

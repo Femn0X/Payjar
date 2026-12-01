@@ -174,11 +174,18 @@ impl Parser {
 
     fn parse_import(&mut self) -> AstNode {
         self.eat(TokenType::Import);
-        let pack = self.cur().value.clone();
+        let dotted = self.cur().typ == TokenType::Identifier;
+        let mut pack = self.cur().value.clone();
         if !matches!(self.cur().typ, TokenType::Identifier | TokenType::StringLiteral) {
             super::sdk::fail("Syntax Error: expected package name or quoted import path".into());
         }
         self.advance();
+        while dotted && self.cur().typ == TokenType::Dot {
+            self.advance();
+            pack.push('.');
+            pack.push_str(&self.cur().value);
+            self.eat(TokenType::Identifier);
+        }
         let alias = if self.cur().typ == TokenType::As {
             self.eat(TokenType::As);
             let a = self.cur().value.clone();
@@ -683,15 +690,21 @@ impl Parser {
                     return obj;
                 }
                 if self.cur().typ == TokenType::LBrack {
-                    self.advance();
-                    let idx = self.parse_expression();
-                    self.eat(TokenType::RBrack);
                     let mut arr = AstNode::new(NodeType::VarAccess);
                     arr.name = Some(name);
-                    let mut n = AstNode::new(NodeType::Index);
-                    n.left = Some(Box::new(arr));
-                    n.right = Some(Box::new(idx));
-                    return n;
+                    let mut chain = 0;
+                    while self.cur().typ == TokenType::LBrack {
+                        chain += 1;
+                        super::sdk::check_chain(chain);
+                        self.advance();
+                        let idx = self.parse_expression();
+                        self.eat(TokenType::RBrack);
+                        let mut n = AstNode::new(NodeType::Index);
+                        n.left = Some(Box::new(arr));
+                        n.right = Some(Box::new(idx));
+                        arr = n;
+                    }
+                    return arr;
                 }
                 let mut n = AstNode::new(NodeType::VarAccess);
                 n.name = Some(name);

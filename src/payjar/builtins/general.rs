@@ -25,13 +25,13 @@ pub fn eval_builtin_or_func(
         "pow" => eval_math_builtin(name, args),
         "print"   => { if args.len()>1{crate::payjar::sdk::fail(format!("print() 0-1 arg"));} if let Some(v)=args.get(0){v.print();} Value::Null }
         "println" => { if args.len()>1{crate::payjar::sdk::fail(format!("println() 0-1 arg"));} if let Some(v)=args.get(0){v.print();} pj_println!(); Value::Null }
-        "len"     => { need!(args,1); match &args[0]{ Value::Str(s)=>Value::Int(s.chars().count() as i64), Value::List(l)=>Value::Int(l.borrow().len() as i64), _=>Value::Int(0) } }
+        "len"     => { need!(args,1); match &args[0]{ #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))] Value::Foreign(r)=>r.len(), Value::Str(s)=>Value::Int(s.chars().count() as i64), Value::List(l)=>Value::Int(l.borrow().len() as i64), _=>Value::Int(0) } }
         "strLen" | "charAt" | "strSlice" | "strContains" | "strReplace" | "strSplit" | "strTrim" | "strUpper" | "strLower" | "strStartsWith" | "strEndsWith" => string_builtin(name, args),
         #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
         "readFile" | "writeFile" | "appendFile" => filesystem_builtin(name, args),
         "exit"          => { crate::payjar::sdk::requested_exit(if !args.is_empty(){args[0].as_int() as i32}else{0}); }
         "listLen"       => { need!(args,1); match &args[0]{ Value::List(l)=>Value::Int(l.borrow().len() as i64), _=>Value::Int(0) } }
-        "typeOf"        => { need!(args,1); Value::Str(match &args[0]{ Value::Int(_)=>"int", Value::Float(_)=>"float", Value::Str(_)=>"str", Value::Null=>"null", Value::Object(_)=>"object", Value::List(_)=>"list", Value::Comp(_)=>"complex", Value::Map(_)=>"map", Value::Task(_)=>"task", Value::Enum(_,_)=>"enum" }.to_string()) }
+        "typeOf"        => { need!(args,1); Value::Str(match &args[0]{ Value::Int(_)=>"int", Value::Bool(_)=>"bool", Value::Float(_)=>"float", Value::Str(_)=>"str", Value::Null=>"null", Value::Object(_)=>"object", Value::List(_)=>"list", Value::Comp(_)=>"complex", Value::Map(_)=>"map", Value::Task(_)=>"task", Value::Enum(_,_)=>"enum", #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))] Value::Foreign(_)=>"foreign" }.to_string()) }
         "readi" => { need!(args,1); Value::Int(crate::payjar::sdk::read_line(&args[0].to_string_repr()).trim().parse().unwrap_or(0)) }
         "readf" => { need!(args,1); Value::Float(crate::payjar::sdk::read_line(&args[0].to_string_repr()).trim().parse().unwrap_or(0.0)) }
         "readln" => { let prompt = if args.len()==1 { args[0].to_string_repr() } else { String::new() }; Value::Str(crate::payjar::sdk::read_line(&prompt)) }

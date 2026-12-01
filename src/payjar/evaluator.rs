@@ -62,6 +62,10 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
                 .map(|a| eval(env, a, self_obj.clone()))
                 .collect();
             let name = node.name.as_deref().unwrap();
+            #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+            if let Some(Value::Foreign(remote)) = Scope::lookup(&env.scope, name) {
+                return remote.call(&arg_vals);
+            }
             builtins::eval_builtin_or_func(env, name, arg_vals, self_obj)
         }
 
@@ -100,6 +104,8 @@ fn eval_index(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
     let lst = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
     let idx = eval(env, node.right.as_ref().unwrap(), self_obj);
     match lst {
+        #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+        Value::Foreign(r) => r.index(&idx),
         Value::List(ref l) => {
             let items = l.borrow();
             let mut i = idx.as_int();
@@ -139,6 +145,18 @@ fn eval_binary(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObje
     let lv = eval(env, node.left.as_ref().unwrap(), self_obj.clone());
     let rv = eval(env, node.right.as_ref().unwrap(), self_obj);
     let op = node.str_val.as_deref().unwrap();
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+    if matches!(lv, Value::Foreign(_)) || matches!(rv, Value::Foreign(_)) {
+        let equal = match (&lv, &rv) {
+            (Value::Foreign(a), Value::Foreign(b)) => a.same(b),
+            _ => false,
+        };
+        match op {
+            "==" => return Value::Int(if equal { 1 } else { 0 }),
+            "!=" => return Value::Int(if equal { 0 } else { 1 }),
+            _ => runtime_error(format!("Unsupported foreign object operator '{op}'")),
+        }
+    }
     let is_comp = matches!(lv, Value::Comp(_)) || matches!(rv, Value::Comp(_));
     if op == "+" {
         if matches!(lv, Value::Str(_)) || matches!(rv, Value::Str(_)) {
@@ -297,6 +315,13 @@ fn eval_logical(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObj
 
 fn eval_object_creation(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>>>) -> Value {
     let class_name = node.name.as_deref().unwrap();
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+    if !env.classes.contains_key(class_name) {
+        if let Some(Value::Foreign(remote)) = Scope::lookup(&env.scope, class_name) {
+            let args: Vec<Value> = node.args.iter().map(|a| eval(env, a, self_obj.clone())).collect();
+            return remote.call(&args);
+        }
+    }
     let cls = env.classes.get(class_name).cloned().unwrap_or_else(|| {
         runtime_error(format!("Runtime Error: Undefined class '{}'", class_name));
     });
@@ -343,6 +368,13 @@ fn eval_member(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObje
     let obj_val = eval(env, node.object.as_ref().unwrap(), self_obj.clone());
     let member_name = node.name.as_deref().unwrap();
     match obj_val {
+        #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+        Value::Foreign(remote) => {
+            if node.is_call() {
+                let args: Vec<Value> = node.args.iter().map(|a| eval(env, a, self_obj.clone())).collect();
+                remote.member_call(member_name, &args)
+            } else { remote.get(member_name) }
+        }
         // Java-style enum convenience methods: `Color.RED.name()` and
         // `Color.RED.ordinal()`.
         Value::Enum(ref enum_name, ref variant) => match member_name {
