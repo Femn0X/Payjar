@@ -4,8 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# tauri dependency will be resolved by the Tauri CLI when building
-tauri = { version = "^2.0", features = ["api-all"] }
+# Tauri v2 no longer provides the v1 api-all feature.
+tauri = { version = "2" }
 
 [build-dependencies]
 

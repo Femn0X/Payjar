@@ -47,8 +47,15 @@ jobs:
       - name: Audit CLI and Rust SDK dependency resolutions
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          failed=0
           for manifest in Cargo.toml bindings/c/Cargo.toml bindings/wasi/Cargo.toml bindings/wasm/Cargo.toml react-ide/src-tauri/Cargo.toml; do
-            cargo generate-lockfile --manifest-path "$manifest"
-            cargo audit --file "$(dirname "$manifest")/Cargo.lock"
+            echo "::group::Audit $manifest"
+            if cargo generate-lockfile --manifest-path "$manifest"; then
+              cargo audit --file "$(dirname "$manifest")/Cargo.lock" || failed=1
+            else
+              failed=1
+            fi
+            echo "::endgroup::"
           done
+          exit "$failed"

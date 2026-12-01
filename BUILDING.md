@@ -66,12 +66,9 @@ in this bundle does.
   developer" warning in System Settings → they right-click → Open once.
   Real notarization removes that, but requires an Apple Developer
   account ($99/yr) — say the word if you want that added later.
-- Both jobs use `--locked`, so they build against the exact dependency
-  versions in your `Cargo.lock`. Worth knowing: `Cargo.toml` pins
-  `rustls = "0.24.0-dev.0"`, which is a pre-release/dev version of rustls,
-  not a stable release — it'll build, but it's worth swapping to a stable
-  `0.23.x` before you ship this to real users, since dev versions can
-  change or vanish without the usual semver guarantees.
+- The current CI builds do not use tracked Cargo.lock files. Cargo Audit
+  generates and checks dependency resolutions; for reproducible builds, track
+  the lockfiles and use `--locked` in build and audit workflows.
 
 ## Android
 

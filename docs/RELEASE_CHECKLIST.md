@@ -34,7 +34,10 @@ not constitute a general security sandbox.
   fails on known vulnerabilities. Because Cargo.lock files are not tracked,
   this audits CI-generated dependency resolutions, not necessarily every build's
   exact dependency set. Tracking lockfiles and using locked builds is recommended.
-  No paid Perch scan is required.
+  No paid Perch scan is required. If the repository separately requires the
+  old Perch status in branch protection, replace that required status with the
+  new security jobs after they are configured and passing. Keep review and other
+  required checks in place.
 - Review version consistency, license and SDK package metadata. Build and verify
   fresh artifacts, checksums and installation instructions; platform Python wheels are built/tested in CI; Rust crate publication, npm/PyPI publication and mobile/Tauri builds remain separate.
 - Protect the GitHub Actions `release` environment with required reviewers in
