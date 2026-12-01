@@ -722,7 +722,10 @@ class DependencyLifecycleTests(unittest.TestCase):
         self.assertEqual(Path("pjpm.lock").read_bytes(), old_lock)
 
     def test_failed_lock_write_restores_manifest(self):
-        old_manifest = Path("pjpackage.toml").read_bytes()
+        path = Path("pjpackage.toml")
+        # Explicit CRLF fixture runs the Windows regression on every OS.
+        path.write_bytes(path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+        old_manifest = path.read_bytes()
         with patch.object(pjpm, "install_graph", return_value=[]), patch.object(pjpm, "lock_write", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 pjpm.cmd_remove(argparse.Namespace(package="alpha"))

@@ -488,12 +488,15 @@ def edit_dependency(text, name, constraint):
     else:
         expected[name] = constraint
     lines = text.splitlines(keepends=True)
+    newline = "\r\n" if "\r\n" in text else "\n"
     table_start = next((i for i, line in enumerate(lines)
                         if re.fullmatch(r"\s*\[dependencies\]\s*(?:#.*)?", line.rstrip("\r\n"))), None)
     if table_start is None:
         if original.get("dependencies") is not None:
             raise PjpmError("edit requires a regular [dependencies] table; inline or dotted tables must be edited manually")
-        lines.extend(["\n[dependencies]\n"])
+        if lines and not lines[-1].endswith(("\r", "\n")):
+            lines[-1] += newline
+        lines.append(newline + "[dependencies]" + newline)
         table_start = len(lines) - 1
     table_end = next((i for i in range(table_start + 1, len(lines))
                       if lines[i].lstrip().startswith("[")), len(lines))
@@ -512,10 +515,10 @@ def edit_dependency(text, name, constraint):
         if target is not None:
             del lines[target]
     else:
-        assignment = f"{json.dumps(name)} = {json.dumps(constraint, ensure_ascii=False)}\n"
+        assignment = f"{json.dumps(name)} = {json.dumps(constraint, ensure_ascii=False)}{newline}"
         if target is None:
             if table_end and not lines[table_end-1].endswith(("\n", "\r")):
-                lines[table_end-1] += "\n"
+                lines[table_end-1] += newline
             lines.insert(table_end, assignment)
         else:
             lines[target] = assignment
@@ -531,7 +534,7 @@ def add_dependency(name, constraint):
     path = Path(MANIFEST)
     if not path.is_file():
         raise PjpmError("pjpm add requires a v2 pjpackage.toml; run pjpm init first")
-    atomic_write(path, edit_dependency(path.read_text(encoding="utf-8"), name, constraint))
+    atomic_write(path, edit_dependency(path.read_bytes().decode("utf-8"), name, constraint))
 
 def project_root():
     return Path.cwd()
@@ -897,7 +900,8 @@ def change_dependency(name, constraint, approve_build=False):
         raise PjpmError("pjpm requires a project config.toml or legacy v2 manifest; run pjpm init first")
     if constraint is None and name not in manifest["dependencies"]:
         raise PjpmError(f"{name} is not a dependency in {MANIFEST}")
-    old_text = path.read_text(encoding="utf-8")
+    # Preserve the original bytes (including CRLF) if committing the lock fails.
+    old_text = path.read_bytes().decode("utf-8")
     new_text = edit_dependency(old_text, name, constraint)
     roots = remote_dependencies(project_dependencies(tomllib.loads(new_text)["dependencies"]))
     # Keep unrelated locked releases and preserve a removed package if another
