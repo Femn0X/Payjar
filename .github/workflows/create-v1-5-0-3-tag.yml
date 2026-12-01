@@ -1,0 +1,38 @@
+name: Create requested v1.5.0-3 tag
+
+on:
+  push:
+    branches:
+      - maintenance/tag-v1.5.0-3
+    paths:
+      - .github/workflows/create-v1-5-0-3-tag.yml
+
+permissions: {}
+
+jobs:
+  create-tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create lightweight tag on the merged SDK commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: af485e2a4d6a30ae758724b61750e6ed85e1b6da
+          TAG: v1.5.0-3
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REPOSITORY" != "Femn0X/Payjar" ]; then
+            echo "Unexpected repository"
+            exit 1
+          fi
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$current" != "$TARGET_SHA" ]; then
+            echo "main has advanced; refusing to tag a different commit"
+            exit 1
+          fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$TARGET_SHA"
+          actual=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          test "$actual" = "$TARGET_SHA"
+          echo "Verified $TAG -> $actual"
