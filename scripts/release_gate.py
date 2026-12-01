@@ -15,7 +15,7 @@ from pathlib import Path
 
 REQUIRED_WORKFLOWS = (
     "build.yml", "sdk-portability.yml", "sdk-wasi.yml", "sdk-wasm.yml",
-    "sdk-native-bindings.yml", "pjpm.yml", "react-ide.yml",
+    "sdk-native-bindings.yml", "pjpm.yml", "react-ide.yml", "foreign-bridge.yml",
 )
 
 

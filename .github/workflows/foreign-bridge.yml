@@ -1,12 +1,8 @@
 name: Foreign runtime bridge
 on:
-  pull_request:
-    paths:
-      - "src/payjar/**"
-      - "pjpm.py"
-      - "tests/**"
-      - "Cargo.toml"
-      - ".github/workflows/foreign-bridge.yml"
+  pull_request: {}
+  push:
+    branches: [main]
   workflow_dispatch: {}
 jobs:
   integration:

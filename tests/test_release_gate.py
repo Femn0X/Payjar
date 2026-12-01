@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.release_gate import GateError, select_main_run, verify_security, verify_version
+from scripts.release_gate import REQUIRED_WORKFLOWS, GateError, select_main_run, verify_security, verify_version
 
 
 class ReleaseGateTests(unittest.TestCase):
@@ -15,6 +15,9 @@ class ReleaseGateTests(unittest.TestCase):
     def scan(self, **changes):
         return {"id": 1, "name": "Perch Scan", "app": {"slug": "perchcode-bot"},
                 "status": "completed", "conclusion": "success", **changes}
+
+    def test_foreign_bridge_is_required_for_release(self):
+        self.assertIn("foreign-bridge.yml", REQUIRED_WORKFLOWS)
 
     def test_exact_main_commit_required(self):
         self.assertEqual(select_main_run([self.run_record()], self.sha, "sdk.yml"), 1)

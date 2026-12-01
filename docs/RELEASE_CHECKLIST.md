@@ -9,14 +9,16 @@ not constitute a general security sandbox.
 - All required CI jobs succeed on the exact final PR commit, including the native
   CLI, all five assembly targets, three-platform Rust/Python SDK tests, C client,
   WASI execution, Node/browser WASM execution, TypeScript consumer, package
-  manager and production IDE tests.
+  manager, production IDE tests and the real-package foreign-runtime matrix.
 - Review Perch findings individually. Fix reproducible defects and record
   dispositions for any compatibility requirements or false positives. Do not
   disable scanning or mark an unreviewed warning as resolved.
 - Review the FFI caller contract, host callback privileges, native CLI shell,
   environment mutation and networking, and residual resource exhaustion risk.
 - Document supported platforms and package adapters accurately; no automatic
-  foreign-language import support or untrusted guest isolation is claimed.
+  universal foreign-language support or untrusted guest isolation is claimed. The
+  native CLI has experimental Python, Node.js and Lua package adapters; restricted
+  SDK and WebAssembly execution do not launch foreign runtimes.
 - Review and approve the complete PR diff.
 
 ## Before release
