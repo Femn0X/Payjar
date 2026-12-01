@@ -583,9 +583,9 @@ def tool_required(executable, instruction):
     return found
 
 
-def run_foreign(vector, instruction):
+def run_foreign(vector, instruction, cwd=None):
     vector = [tool_required(vector[0], instruction), *vector[1:]]
-    if subprocess.run(vector, check=False).returncode:
+    if subprocess.run(vector, check=False, cwd=cwd).returncode:
         raise PjpmError(f"foreign package installation failed using {vector[0]}")
 
 
@@ -801,14 +801,70 @@ def cmd_install(args):
     print(f"installed {len(records)} package(s), including transitive dependencies")
 
 
-def build_dependencies(records, approved=False):
-    """Build Cargo dependencies in lock order; Cargo handles incremental caching."""
-    if not approved:
+def prepare_registry_bridge(root, manifest):
+    """Provision a registry package that declares a supported foreign language."""
+    if (root / "init.pj").is_file():
         return
+    language = FOREIGN_PREFIXES.get(manifest["language"], manifest["language"])
+    if language not in FOREIGN_LANGUAGES:
+        return
+    project = Path.cwd().resolve()
+    root = root.resolve()
+    if not root.is_relative_to(project / ".pjpm/packages"):
+        raise PjpmError("registry runtime directory escapes package cache")
+    marker = root / ".pjpm-bridge.json"
+    dest = root / ".pjpm-runtime"
+    if marker.is_file() and dest.is_dir():
+        return
+    module = manifest["runtime"].get("module")
+    stage = Path(tempfile.mkdtemp(prefix=".runtime-", dir=root.parent)).resolve()
+    try:
+        if language == "python":
+            if (root / "pyproject.toml").is_file() or (root / "setup.py").is_file():
+                run_foreign([os.environ.get("PAYJAR_PYTHON", sys.executable), "-m", "pip",
+                             "install", "--target", str(stage), str(root)], "install Python with pip")
+                if not module:
+                    _, modules = python_import_metadata(stage, manifest["name"])
+                    expected = manifest["name"].replace("-", "_").replace(".", "_")
+                    if expected in modules or not modules:
+                        module = expected
+                    elif len(modules) == 1:
+                        module = modules[0]
+                    else:
+                        raise PjpmError(f"{manifest['name']}: set [runtime].module in package metadata")
+            else:
+                raise PjpmError(f"{manifest['name']}: Python package needs pyproject.toml or setup.py")
+        elif language == "javascript":
+            pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+            module = module or pkg["name"]
+            tool_required(os.environ.get("PAYJAR_NODE", "node"), "install Node.js")
+            (stage / "package.json").write_text('{"private":true}', encoding="utf-8")
+            run_foreign(["npm", "install", "--prefix", str(stage), str(root)], "install Node.js with npm")
+        else:
+            tool_required(os.environ.get("PAYJAR_LUA", "lua"), "install Lua 5.3+")
+            rockspecs = sorted(root.glob("*.rockspec"))
+            if len(rockspecs) != 1:
+                raise PjpmError(f"{manifest['name']}: expected exactly one LuaRocks rockspec")
+            run_foreign(["luarocks", "--tree", str(stage), "install", "dkjson"], "install LuaRocks")
+            run_foreign(["luarocks", "--tree", str(stage), "make", str(rockspecs[0])], "install LuaRocks", cwd=root)
+            module = module or manifest["name"]
+        if not isinstance(module, str) or not re.fullmatch(r"[A-Za-z0-9_@.-]+(?:/[A-Za-z0-9_@.-]+)*", module):
+            raise PjpmError("invalid [runtime].module")
+        if dest.exists():
+            shutil.rmtree(dest)
+        stage.rename(dest)
+        write_foreign(marker, {"language": language, "module": module})
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def build_dependencies(records, approved=False):
+    """Prepare foreign packages and optionally build Cargo dependencies."""
     for record in records:
         root = Path(".pjpm/packages") / safe_name(record["name"]) / safe_version(record["version"])
         manifest = load_manifest(root)
-        if manifest["language"] != "rust":
+        prepare_registry_bridge(root, manifest)
+        if manifest["language"] != "rust" or not approved:
             continue
         build = manifest["build"]
         if build.get("adapter", "cargo") not in ("cargo", "rust"):
