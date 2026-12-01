@@ -5,7 +5,9 @@ All notable changes to the PayJar project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
-## [1.5.1] - WIP
+## [1.5.1-1] - WIP
+
+- Replace the paid Perch release prerequisite with a mandatory free CodeQL and RustSec security workflow.
 
 Will add yaml,toml buildin and change how to run PayJar programs 
 

@@ -40,16 +40,20 @@ in this bundle does.
   the repo's **Actions** tab, and download the zipped binaries from the
   "Artifacts" section of that run even without a tag.
 
-- **Tagged releases** (what you actually want to hand to users) — cut one
-  like this:
+- **Tagged releases**: first follow [the release checklist](docs/RELEASE_CHECKLIST.md)
+  and confirm all nine workflows (including Security) pass on the reviewed main
+  commit. Create the tag matching Cargo.toml, then explicitly dispatch the build:
+
   ```bash
-  git tag v1.4.0
-  git push origin v1.4.0
+  git tag v1.5.1-1
+  git push origin v1.5.1-1
+  gh workflow run build.yml --ref v1.5.1-1 -f publish_release=true
   ```
-  That triggers the same builds, then bundles both zips into a proper
-  **GitHub Release** with download links: `Payjar-windows-x86_64.zip` and
-  `Payjar-macos-universal.zip` (the Mac build is a universal binary — one
-  file that runs natively on both Apple Silicon and Intel Macs).
+
+  The tag push alone only produces CI artifacts. The manually dispatched job
+  creates a draft GitHub Release after the exact-commit checks pass; review
+  and publish it manually. The draft includes Windows x86_64 and ARM64, macOS
+  universal and the verified SDK distribution.
 
 ## What "working" means here, honestly
 

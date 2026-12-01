@@ -16,6 +16,7 @@ from pathlib import Path
 REQUIRED_WORKFLOWS = (
     "build.yml", "sdk-portability.yml", "sdk-wasi.yml", "sdk-wasm.yml",
     "sdk-native-bindings.yml", "pjpm.yml", "react-ide.yml", "foreign-bridge.yml",
+    "security.yml",
 )
 
 
@@ -38,16 +39,6 @@ def select_main_run(runs, sha, workflow):
     return int(latest["id"])
 
 
-def verify_security(checks):
-    scans = [check for check in checks if check.get("name") == "Perch Scan"
-             and (check.get("app") or {}).get("slug") == "perchcode-bot"]
-    if not scans:
-        raise GateError("No Perch Scan from the expected GitHub app on this commit")
-    latest = max(scans, key=lambda check: int(check["id"]))
-    if latest.get("status") != "completed" or latest.get("conclusion") != "success":
-        raise GateError("Latest Perch Scan has not passed")
-
-
 def api(path):
     result = subprocess.run(["gh", "api", "--paginate", "--slurp", path],
                             check=True, capture_output=True, text=True, timeout=90)
@@ -63,7 +54,8 @@ def verify_version(tag, root=Path(".")):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-version")
-    parser.add_argument("--require-security", action="store_true")
+    parser.add_argument("--require-security", action="store_true",
+                        help="Compatibility flag; security.yml is always required")
     parser.add_argument("--write-runs", type=Path, help="Record verified CI run IDs after all checks pass")
     args = parser.parse_args()
     try:
@@ -81,10 +73,6 @@ def main():
             run = select_main_run([item for page in pages for item in page["workflow_runs"]], sha, workflow)
             verified[workflow] = run
             print(f"{workflow}: verified run {run}")
-        if args.require_security:
-            pages = api(f"repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100")
-            verify_security([item for page in pages for item in page["check_runs"]])
-            print("Perch security check passed")
         if args.write_runs is not None:
             args.write_runs.write_text(json.dumps({"repository": repo, "commit": sha, "runs": verified}, indent=2) + "\n", encoding="utf-8")
         print(f"Release readiness checks passed for {sha}")
