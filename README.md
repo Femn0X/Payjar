@@ -215,7 +215,7 @@ with Python build metadata, npm package.json, or one Lua rockspec can also be
 provisioned with a per-package runtime tree. Registry package authors can use
 `[runtime].module` to specify the actual import name.
 
-Example `program.pj`:
+Example `main.pj` (the default binary target created by `pjpm init`):
 
 ```text
 import pygame;
@@ -233,8 +233,8 @@ public class main(@self) {
 }
 ```
 
-Run from the project directory with the built Payjar executable, or
-`cargo run --manifest-path /path/to/Payjar/Cargo.toml -- program.pj`.
+Run from the project directory with `PJC run` (or `Payjar run` if the executable
+has not been renamed), or `cargo run --manifest-path /path/to/Payjar/Cargo.toml -- run`.
 When needed, set `PAYJAR_PJPM` to the absolute path to pjpm.py.
 
 Python standard library modules can also be imported directly (except when

@@ -33,9 +33,9 @@ class BridgeIntegration(unittest.TestCase):
                        cwd=cls.root, env=cls.env, check=True, timeout=300)
 
     def payjar(self, source, extra=None):
-        path = self.root / "program.pj"
+        path = self.root / "main.pj"
         path.write_text(source, encoding="utf-8")
-        return subprocess.run([str(BINARY), str(path)], cwd=self.root,
+        return subprocess.run([str(BINARY), "run"], cwd=self.root,
                               env={**self.env, **(extra or {})}, capture_output=True,
                               text=True, timeout=90)
 
@@ -104,7 +104,7 @@ public class main(@self) {
     println(lfs.currentdir());
 }
 """)
-        self.assertIn(str(self.root), lines)
+        self.assertTrue(any(Path(line).resolve() == self.root.resolve() for line in lines), lines)
 
     def test_missing_runtime(self):
         result = self.payjar("import lodash; public class main(@self) {}",
