@@ -28,7 +28,7 @@ rustls-native-certs = "0.8"
 lto           = "fat"
 codegen-units = 1
 opt-level     = 3
-panic         = "abort"
+panic         = "unwind"
 strip         = "symbols"
 
 [profile.dev]
