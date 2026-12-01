@@ -77,13 +77,17 @@ impl ResultHandle {
     }
 }
 
-// SAFETY: the foreign caller guarantees that nonempty data points to a readable
-// allocation of len bytes for this call. No borrowed text is retained.
-unsafe fn text<'a>(data: *const u8, len: usize) -> Result<&'a str, &'static str> {
-    if len == 0 { return Ok(""); }
-    if data.is_null() || len > isize::MAX as usize { return Err("invalid byte buffer"); }
+// SAFETY: the foreign caller guarantees that nonempty data points to one
+// readable allocation of len bytes for this call, with no concurrent writes.
+// Copy validated input at the boundary; never return an unconstrained borrow
+// of memory owned by the foreign host. Raw pointer validity is still a caller contract.
+unsafe fn text(data: *const u8, len: usize) -> Result<String, &'static str> {
+    if len == 0 { return Ok(String::new()); }
+    if data.is_null() || len > isize::MAX as usize || (data as usize).checked_add(len).is_none() {
+        return Err("invalid byte buffer");
+    }
     let bytes = unsafe { std::slice::from_raw_parts(data, len) };
-    std::str::from_utf8(bytes).map_err(|_| "input is not valid UTF-8")
+    std::str::from_utf8(bytes).map(str::to_owned).map_err(|_| "input is not valid UTF-8")
 }
 
 fn guarded_result(run: impl FnOnce() -> ResultHandle) -> *mut ResultHandle {
@@ -176,7 +180,7 @@ pub unsafe extern "C" fn pj_run(engine: *mut Engine, source: *const u8, len: usi
             Ok(source) => source,
             Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
         };
-        let execution = if statements == 0 { engine.0.run(source) } else { engine.0.run_statements(source) };
+        let execution = if statements == 0 { engine.0.run(&source) } else { engine.0.run_statements(&source) };
         execution_result(execution)
     })
 }
@@ -223,7 +227,7 @@ pub unsafe extern "C" fn pj_run_workspace(engine: *mut Engine, entry: *const u8,
         let json = match unsafe { text(files_json, files_len) } {
             Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
         };
-        let files = match serde_json::from_str::<BTreeMap<String, String>>(json) {
+        let files = match serde_json::from_str::<BTreeMap<String, String>>(&json) {
             Ok(files) => files,
             Err(error) => return ResultHandle::error(INVALID_ARGUMENT, format!("invalid workspace: {error}")),
         };
@@ -231,7 +235,7 @@ pub unsafe extern "C" fn pj_run_workspace(engine: *mut Engine, entry: *const u8,
             || files.values().map(String::len).sum::<usize>() > 8 * 1024 * 1024 {
             return ResultHandle::error(INVALID_ARGUMENT, "workspace source limits exceeded");
         }
-        execution_result(engine.0.run_workspace(entry, &files))
+        execution_result(engine.0.run_workspace(&entry, &files))
     })
 }
 
@@ -270,7 +274,7 @@ pub unsafe extern "C" fn pj_run_with_host(
         let allowed = match unsafe { text(allowed_json, allowed_len) } {
             Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error),
         };
-        let allowed = match serde_json::from_str::<BTreeMap<String, Vec<String>>>(allowed) {
+        let allowed = match serde_json::from_str::<BTreeMap<String, Vec<String>>>(&allowed) {
             Ok(value) => value, Err(error) => return ResultHandle::error(INVALID_ARGUMENT, error.to_string()),
         };
         if allowed.values().map(Vec::len).sum::<usize>() > 256 {
@@ -291,12 +295,12 @@ pub unsafe extern "C" fn pj_run_with_host(
                     if response.len > 8 * 1024 * 1024 { return Err("host response exceeds size limit".into()); }
                     let response = unsafe { text(response.data, response.len) }?;
                     if status != 0 { return Err(if response.is_empty() { "host callback failed".into() } else { response.to_owned() }); }
-                    serde_json::from_str(response).map_err(|e| format!("invalid host response JSON: {e}"))
+                    serde_json::from_str(&response).map_err(|e| format!("invalid host response JSON: {e}"))
                 });
                 if let Err(message) = result { return ResultHandle::error(INVALID_ARGUMENT, message); }
             }
         }
-        execution_result(engine.0.run_with_host_packages(source, statements != 0, packages))
+        execution_result(engine.0.run_with_host_packages(&source, statements != 0, packages))
     })
 }
 

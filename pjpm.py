@@ -954,6 +954,7 @@ def read_foreign(path=FOREIGN_MANIFEST):
 
 
 def write_foreign(path, records):
+    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(path, json.dumps(records, indent=2, sort_keys=True) + "\n")
 
 def tool_required(executable, instruction):
@@ -1266,6 +1267,8 @@ def build_dependencies(records, approved=False, foreign_approved=False):
         return
     for record in records:
         root = checked_cache_directory(safe_name(record["name"]), safe_version(record["version"]))
+        if (root / "init.pj").is_file() and not approved:
+            continue
         manifest = load_manifest(root)
         if foreign_approved or approved:
             prepare_registry_bridge(root, manifest)

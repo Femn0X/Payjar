@@ -5,15 +5,33 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, String>;
 type Shared = Rc<RefCell<Worker>>;
+const MAX_FRAME: usize = 8 * 1024 * 1024;
+
+thread_local! {
+    static ACTIVE_WORKERS: RefCell<Vec<Weak<RefCell<Worker>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// process::exit does not unwind Rust destructors. Native CLI exit paths call
+/// this explicitly, including exit() and fatal built-in/parser diagnostics.
+pub(super) fn shutdown_all() {
+    ACTIVE_WORKERS.with(|workers| {
+        let pending = std::mem::take(&mut *workers.borrow_mut());
+        for weak in pending {
+            if let Some(worker) = weak.upgrade() {
+                if let Ok(mut worker) = worker.try_borrow_mut() { worker.shutdown(); }
+            }
+        }
+    });
+}
 
 /// Adapters only supply a worker and runtime executable; all IPC and values
 /// are shared. The evaluator is independent of the set of adapters.
@@ -78,7 +96,7 @@ impl Worker {
         let executable = std::env::var_os(adapter.override_env())
             .unwrap_or_else(|| adapter.executable().into());
         let mut command = Command::new(&executable);
-        if adapter.language() == "python" { command.arg("-I"); }
+        if adapter.language() == "python" { command.args(["-I", "-S"]); }
         let mut child = command.arg(&*script).arg(root)
             .current_dir(project).stdin(Stdio::piped()).stdout(Stdio::piped())
             .stderr(Stdio::inherit()).spawn().map_err(|e| format!(
@@ -94,9 +112,17 @@ impl Worker {
         });
         let (responses, output) = mpsc::channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let line = match line {
-                    Ok(line) => line,
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut bytes = Vec::new();
+                match reader.by_ref().take((MAX_FRAME + 1) as u64).read_until(b'\n', &mut bytes) {
+                    Ok(0) => break,
+                    Ok(_) if bytes.len() <= MAX_FRAME => {}
+                    Ok(_) => { let _ = responses.send(Err("bridge frame exceeds 8 MiB".into())); break; }
+                    Err(e) => { let _ = responses.send(Err(e.to_string())); break; }
+                }
+                let line = match std::str::from_utf8(&bytes) {
+                    Ok(line) => line.trim_end_matches(['\r', '\n']),
                     Err(e) => { let _ = responses.send(Err(e.to_string())); break; }
                 };
                 if let Some(payload) = line.strip_prefix("PJBRIDGE ") {
@@ -110,6 +136,7 @@ impl Worker {
             language: adapter.language().into(), failed: false, _script: script })
     }
     fn terminate(&mut self) {
+        if self.failed { return; }
         self.failed = true;
         self.input.take();
         let _ = self.child.kill();
@@ -120,7 +147,9 @@ impl Worker {
         if self.failed { return Err(format!("{} runtime is no longer available", self.language)); }
         self.serial += 1;
         q["id"] = json!(self.serial);
-        let sent = self.input.as_ref().is_some_and(|s| s.send(q.to_string()).is_ok());
+        let frame = q.to_string();
+        if frame.len() >= MAX_FRAME { return Err("bridge request exceeds 8 MiB".into()); }
+        let sent = self.input.as_ref().is_some_and(|s| s.send(frame).is_ok());
         if !sent {
             self.terminate();
             return Err(format!("{} runtime input closed", self.language));
@@ -141,31 +170,48 @@ impl Worker {
         }
         response.get("result").cloned().ok_or_else(|| "Missing bridge result".into())
     }
-}
-impl Drop for Worker {
-    fn drop(&mut self) {
-        if !self.failed {
-            if let Some(s) = self.input.take() {
-                let _ = s.send(json!({"op":"shutdown"}).to_string());
-            }
-            let until = Instant::now() + Duration::from_millis(200);
-            while Instant::now() < until {
-                if matches!(self.child.try_wait(), Ok(Some(_))) { return; }
-                std::thread::sleep(Duration::from_millis(10));
+    fn shutdown(&mut self) {
+        if self.failed { return; }
+        if let Some(s) = self.input.take() {
+            let _ = s.send(json!({"op":"shutdown"}).to_string());
+        }
+        let until = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < until {
+            match self.child.try_wait() {
+                Ok(Some(_)) => { self.failed = true; return; }
+                Err(_) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             }
         }
         self.terminate();
     }
+}
+impl Drop for Worker {
+    fn drop(&mut self) { self.shutdown(); }
 }
 
 #[derive(Default)]
 pub struct BridgeManager {
     workers: HashMap<String, Shared>,
 }
+impl Drop for BridgeManager {
+    fn drop(&mut self) {
+        // Payjar lists and maps can contain reference cycles. End the
+        // process at environment shutdown even when a handle is still held.
+        for worker in self.workers.values() {
+            if let Ok(mut worker) = worker.try_borrow_mut() { worker.shutdown(); }
+        }
+    }
+}
 impl BridgeManager {
     pub fn import(&mut self, project: &Path, name: &str) -> Result<Value> {
         super::sdk::deny_if_embedded("foreign package import");
+        if !name.split('.').all(|segment| !segment.is_empty()
+            && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
+            return Err("Invalid foreign package alias".into());
+        }
         let path = project.join(".pjpm/foreign.json");
+        if path.is_symlink() || path.parent().is_some_and(Path::is_symlink) { return Err("Unsafe foreign metadata path".into()); }
         let metadata: Json = if path.is_file() {
             serde_json::from_str(&fs::read_to_string(&path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Invalid foreign package metadata: {e}"))?
@@ -190,11 +236,15 @@ impl BridgeManager {
                     let actual = dir.canonicalize().map_err(|e| e.to_string())?;
                     if !actual.starts_with(&cache) { return Err("Registry package escapes cache".into()); }
                     let marker = actual.join(".pjpm-bridge.json");
+                    if marker.is_symlink() { return Err("Unsafe registry runtime metadata path".into()); }
                     if marker.is_file() {
                         registry_record = Some(serde_json::from_str::<Json>(&fs::read_to_string(marker).map_err(|e| e.to_string())?)
                             .map_err(|e| format!("Invalid registry bridge metadata: {e}"))?);
                         registry_root = Some(actual.join(".pjpm-runtime"));
                     }
+                }
+                if registry_record.is_none() {
+                    return Err(format!("{base}: locked package has no prepared runtime; run pjpm install"));
                 }
             }
         }
@@ -214,9 +264,18 @@ impl BridgeManager {
             return Err("Invalid foreign module name".into());
         }
         let root = registry_root.unwrap_or_else(|| project.join(".pjpm/foreign").join(language));
+        if !stdlib && !root.is_dir() {
+            return Err(format!("{base}: missing runtime package cache; run pjpm install"));
+        }
         let key = format!("{}:{}", root.display(), language);
         if !self.workers.contains_key(&key) {
-            self.workers.insert(key.clone(), Rc::new(RefCell::new(Worker::start(adapter, &project, &root)?)));
+            let worker = Rc::new(RefCell::new(Worker::start(adapter, &project, &root)?));
+            ACTIVE_WORKERS.with(|workers| {
+                let mut workers = workers.borrow_mut();
+                workers.retain(|entry| entry.strong_count() > 0);
+                workers.push(Rc::downgrade(&worker));
+            });
+            self.workers.insert(key.clone(), worker);
         }
         let worker = self.workers[&key].clone();
         let result = worker.borrow_mut().request(json!({"op":"import","module":module,"stdlib":stdlib}));
@@ -329,5 +388,9 @@ mod tests {
         let Value::Foreign(again) = manager.import(root.path(), "collections").unwrap() else { panic!("module") };
         assert!(module.same(&again));
         assert!(manager.import(root.path(), "not_a_real_payjar_module").is_err());
+        let worker = module.worker.clone();
+        drop(manager);
+        assert!(worker.borrow_mut().child.try_wait().unwrap().is_some());
+        assert!(worker.borrow_mut().request(json!({"op":"display"})).is_err());
     }
 }

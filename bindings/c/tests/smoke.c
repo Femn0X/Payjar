@@ -61,6 +61,12 @@ int main(void) {
     pj_result *invalid = pj_run(a, bad, sizeof(bad), 1);
     assert(pj_result_kind(invalid) == PJ_INVALID_ARGUMENT);
     pj_result_free(invalid);
+    invalid = pj_run(a, NULL, 1, 1);
+    assert(pj_result_kind(invalid) == PJ_INVALID_ARGUMENT);
+    pj_result_free(invalid);
+    invalid = pj_run(a, (const uint8_t *)"x", 1024 * 1024 + 1, 1);
+    assert(pj_result_kind(invalid) == PJ_INVALID_ARGUMENT);
+    pj_result_free(invalid);
     invalid = pj_run(NULL, NULL, 0, 0);
     assert(pj_result_kind(invalid) == PJ_INVALID_ARGUMENT);
     pj_result_free(invalid);

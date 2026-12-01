@@ -40,6 +40,8 @@ fn restricted_host_operations_fail_explicitly() {
         assert_eq!(engine.run_statements(code).unwrap_err().kind, PayjarErrorKind::Unsupported, "{code}");
     }
     assert_eq!(engine.run("import Missing; public class main(@self) {}").unwrap_err().kind, PayjarErrorKind::Unsupported);
+    assert_eq!(engine.run("import urllib.parse as urls; public class main(@self) {}").unwrap_err().kind, PayjarErrorKind::Unsupported);
+    assert_eq!(engine.run("import pygame; public class main(@self) {}").unwrap_err().kind, PayjarErrorKind::Unsupported);
 }
 
 #[test]

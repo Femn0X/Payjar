@@ -629,6 +629,41 @@ class ProjectWorkflowTests(unittest.TestCase):
 
 
 
+class ForeignCacheTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.cwd = Path.cwd()
+        os.chdir(self.temp.name)
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(os.chdir, self.cwd)
+        Path("config.toml").write_text('[package]\nname="app"\nversion="1.0.0"\nlanguage="payjar"\n[dependencies]\n')
+        self.record = {"example": {"name": "example", "language": "python",
+                                   "version": "1.0.0", "module": "example"}}
+
+    def test_implicit_sync_does_not_run_foreign_installers(self):
+        pjpm.write_foreign(pjpm.FOREIGN_MANIFEST, self.record)
+        with patch.object(pjpm, "install_foreign") as install:
+            with self.assertRaisesRegex(pjpm.PjpmError, "pjpm install explicitly"):
+                pjpm.cmd_sync(argparse.Namespace())
+            install.assert_not_called()
+        self.assertFalse(Path(".pjpm").exists())
+        self.assertFalse(pjpm.offline_status()["ready"])
+
+    def test_explicit_foreign_add_works_with_config_manifest(self):
+        with patch.object(pjpm, "install_foreign", return_value=self.record) as install:
+            args = pjpm.make_parser().parse_args(["add", "python:example@1.0.0", "--module", "example"])
+            args.fn(args)
+            install.assert_called_once_with(self.record)
+        self.assertEqual(pjpm.read_foreign(), self.record)
+
+    def test_ambiguous_registry_discovery_is_explicit(self):
+        matches = [json.dumps({"info": {"name": "example", "version": "1.0.0"}}),
+                   json.dumps({"name": "example", "version": "1.0.0"})]
+        with patch.object(pjpm, "http", side_effect=matches):
+            with self.assertRaisesRegex(pjpm.PjpmError, "multiple registries"):
+                pjpm.discover_foreign("example")
+
+
 class DependencyLifecycleTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -657,6 +692,11 @@ class DependencyLifecycleTests(unittest.TestCase):
             if meta["name"] == "alpha":
                 self.assertEqual(expected_sha256, "c"*64)
                 return self.record
+            # The installer now inspects manifests to decide whether to prepare
+            # foreign runtimes; represent a successfully extracted native package.
+            beta = Path(".pjpm/packages/beta/1.0.0")
+            beta.mkdir(parents=True, exist_ok=True)
+            (beta / "init.pj").write_text("package beta;")
             return {"name":"beta","version":"1.0.0","commit":"b"*40,
                     "path":"beta","sha256":"d"*64,"registry":pjpm.REGISTRY}
         cache = Path(".pjpm/packages/alpha/1.0.0")

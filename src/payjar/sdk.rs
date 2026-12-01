@@ -173,10 +173,14 @@ pub(super) fn fail(message: String) -> ! {
         abort(kind, message);
     }
     std::eprintln!("{message}");
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+    super::runtime_bridge::shutdown_all();
     std::process::exit(1)
 }
 pub(super) fn requested_exit(code: i32) -> ! {
     if active() { abort(PayjarErrorKind::ExitRequested(code), format!("Program requested exit({code})")); }
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+    super::runtime_bridge::shutdown_all();
     std::process::exit(code)
 }
 pub(super) fn deny_if_embedded(operation: &str) {
