@@ -1,6 +1,7 @@
 name: pjpm
 on:
   push:
+    branches: [main]
     paths:
       - "pjpm.py"
       - "Cargo.toml"

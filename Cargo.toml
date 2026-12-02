@@ -1,6 +1,6 @@
 [package]
 name = "Payjar"
-version = "1.5.1"
+version = "1.5.1-1"
 edition = "2024"
 license = "MIT"
 description = "Payjar programming language and shared interpreter SDK"
@@ -20,7 +20,7 @@ default = ["native-cli"]
 native-cli = ["foreign-runtime", "native-host", "desktop", "database", "network", "native-random"]
 native-host = ["dep:toml"]
 foreign-runtime = ["native-host", "dep:tempfile"]
-desktop = ["dep:eframe", "dep:egui", "dep:rfd"]
+desktop = ["dep:eframe", "dep:egui", "dep:webbrowser"]
 database = ["dep:rusqlite"]
 network = ["dep:rustls", "dep:rustls-native-certs", "dep:url"]
 native-random = ["dep:getrandom"]
@@ -36,10 +36,12 @@ rustc-hash = "2"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 toml = { version = "0.8", optional = true }
 tempfile = { version = "3", optional = true }
-eframe = { version = "0.27", optional = true }
-egui = { version = "0.27", optional = true }
-rfd = { version = "0.14", optional = true }
-rusqlite = { version = "0.31", features = ["bundled"], optional = true }
+eframe = { version = "0.32.3", optional = true }
+egui = { version = "0.32.3", optional = true }
+# egui-winit accepts webbrowser 1.x; enforce the RustSec patched minimum.
+webbrowser = { version = "1.2.2", optional = true }
+# 0.42 uses libsqlite3-sys 0.40, above the RustSec patched minimum.
+rusqlite = { version = "0.42", features = ["bundled"], optional = true }
 getrandom = { version = "0.2", optional = true }
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"], optional = true }
 url = { version = "2.5", optional = true }

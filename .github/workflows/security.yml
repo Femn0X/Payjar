@@ -1,0 +1,61 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, python, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  cargo-audit:
+    name: RustSec Cargo Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Cargo Audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit CLI and Rust SDK dependency resolutions
+        shell: bash
+        run: |
+          set -uo pipefail
+          failed=0
+          for manifest in Cargo.toml bindings/c/Cargo.toml bindings/wasi/Cargo.toml bindings/wasm/Cargo.toml react-ide/src-tauri/Cargo.toml; do
+            echo "::group::Audit $manifest"
+            if cargo generate-lockfile --manifest-path "$manifest"; then
+              cargo audit --file "$(dirname "$manifest")/Cargo.lock" || failed=1
+            else
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"

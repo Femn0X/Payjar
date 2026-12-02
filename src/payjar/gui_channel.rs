@@ -98,6 +98,6 @@ fn run_request(req: GuiRequest) {
         ..Default::default()
     };
     let app = req.app;
-    let _ = eframe::run_native(&req.title, opts, Box::new(move |_| app));
+    let _ = eframe::run_native(&req.title, opts, Box::new(move |_| Ok(app)));
     let _ = req.done_tx.send(());
 }
