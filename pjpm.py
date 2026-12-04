@@ -1265,6 +1265,50 @@ def prepare_registry_bridge(root, manifest):
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def prepare_native_bridge(root, manifest, approved):
+    """Build an explicitly approved Rust cdylib implementing payjar_call_v1."""
+    root = root.resolve()
+    marker = root / ".pjpm-bridge.json"
+    dest = root / ".pjpm-runtime"
+    name = manifest["runtime"].get("library")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        raise PjpmError("native runtime requires [runtime].library (Cargo library name)")
+    filename = (name + ".dll" if sys.platform == "win32" else
+                "lib" + name + (".dylib" if sys.platform == "darwin" else ".so"))
+    if marker.is_symlink() or dest.is_symlink() or (dest / filename).is_symlink():
+        raise PjpmError(f"unsafe native runtime path: {root}")
+    record = {"language": "rust", "module": name}
+    if marker.is_file() and (dest / filename).is_file():
+        try:
+            if json.loads(marker.read_text(encoding="utf-8")) == record:
+                return
+        except (ValueError, OSError):
+            pass
+    if not approved:
+        raise PjpmError(f"{manifest['name']}: native runtime not prepared; run pjpm install --approve-build")
+    if manifest["build"].get("adapter", "cargo") not in ("cargo", "rust"):
+        raise PjpmError("native Rust runtime requires the Cargo build adapter")
+    stage = Path(tempfile.mkdtemp(prefix=".native-runtime-", dir=root.parent)).resolve()
+    try:
+        # Use a private target directory, not arbitrary package-supplied output paths.
+        target = stage / "build"
+        code = run_vector(["cargo", "build", "--release", "--lib", "--target-dir", str(target)], cwd=root)
+        if code:
+            raise PjpmError(f"{manifest['name']}: Cargo build failed with exit code {code}")
+        lib = target / "release" / filename
+        if not lib.is_file() or lib.is_symlink() or not lib.resolve().is_relative_to(target):
+            raise PjpmError(f"{manifest['name']}: missing host cdylib {filename}; check Cargo crate-type and target")
+        runtime = stage / "runtime"
+        runtime.mkdir()
+        shutil.copy2(lib, runtime / filename)
+        if dest.exists():
+            shutil.rmtree(dest)
+        runtime.rename(dest)
+        write_foreign(marker, record)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
 def build_dependencies(records, approved=False, foreign_approved=False):
     """Only explicit installation commands may execute foreign package builds."""
     if not approved and not foreign_approved:
@@ -1274,6 +1318,10 @@ def build_dependencies(records, approved=False, foreign_approved=False):
         if (root / "init.pj").is_file() and not approved:
             continue
         manifest = load_manifest(root)
+        if (manifest["language"] == "rust" and manifest["runtime"].get("adapter") == "native"
+                and not (root / "init.pj").is_file()):
+            prepare_native_bridge(root, manifest, approved)
+            continue
         if foreign_approved or approved:
             prepare_registry_bridge(root, manifest)
         if manifest["language"] != "rust" or not approved:

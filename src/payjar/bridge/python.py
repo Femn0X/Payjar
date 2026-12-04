@@ -9,7 +9,9 @@ import traceback
 wire = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
-sys.path.append(sys.argv[1])
+native_mode = sys.argv[2:] == ["--native-rust"]
+if not native_mode:
+    sys.path.append(sys.argv[1])
 objects = {}
 identities = {}
 
@@ -44,10 +46,67 @@ def decode(value):
         return [decode(v) for v in value]
     return value
 
+class NativeModule:
+    """Trusted registry cdylib, loaded in this disposable worker, not Payjar."""
+    def __init__(self, name):
+        import ctypes
+        import pathlib
+        import re
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ValueError("invalid native library name")
+        root = pathlib.Path(sys.argv[1])
+        filename = (name + ".dll" if sys.platform == "win32" else
+                    "lib" + name + (".dylib" if sys.platform == "darwin" else ".so"))
+        path = root / filename
+        if root.is_symlink() or path.is_symlink() or not path.is_file():
+            raise ValueError("missing or unsafe native library; run pjpm install --approve-build")
+        self.library = ctypes.CDLL(str(path.resolve()))
+        self.reply_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
+        self.invoke = self.library.payjar_call_v1
+        self.invoke.argtypes = [ctypes.c_void_p, ctypes.c_size_t, self.reply_type, ctypes.c_void_p]
+        self.invoke.restype = ctypes.c_int
+        self.methods = {}
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name not in self.methods:
+            def call(*args):
+                import ctypes
+                payload = json.dumps({"method": name, "args": args}, allow_nan=False).encode("utf-8")
+                if len(payload) > 8 * 1024 * 1024:
+                    raise ValueError("native request too large")
+                replies = []
+                @self.reply_type
+                def reply(ctx, data, size):
+                    if data and size <= 8 * 1024 * 1024 and not replies:
+                        replies.append(ctypes.string_at(data, size))
+                buf = ctypes.create_string_buffer(payload)
+                status = self.invoke(ctypes.cast(buf, ctypes.c_void_p), len(payload), reply, None)
+                if len(replies) != 1:
+                    raise ValueError("native ABI returned no valid reply")
+                result = json.loads(replies[0])
+                if status != 0:
+                    raise RuntimeError(str(result))
+                return result
+            self.methods[name] = call
+        return self.methods[name]
+
+    def __str__(self):
+        return "<native Rust module>"
+
+native_modules = {}
+
 def execute(q):
     op = q["op"]
     if op == "import":
         name = q["module"]
+        if native_mode:
+            if q.get("stdlib"):
+                raise ValueError("native standard library import is not supported")
+            if name not in native_modules:
+                native_modules[name] = NativeModule(name)
+            return encode(native_modules[name])
         if q.get("stdlib") and name.split(".")[0] not in sys.stdlib_module_names:
             raise ModuleNotFoundError(f"{name}: install with pjpm add first")
         return encode(importlib.import_module(name))

@@ -52,6 +52,16 @@ impl RuntimeAdapter for Python {
     fn suffix(&self) -> &'static str { ".py" }
     fn source(&self) -> &'static str { include_str!("bridge/python.py") }
 }
+// Native Rust packages use the same isolated Python transport, but dispatch
+// explicitly through the stable C ABI instead of importing Python modules.
+struct NativeRust;
+impl RuntimeAdapter for NativeRust {
+    fn language(&self) -> &'static str { "rust" }
+    fn executable(&self) -> &'static str { if cfg!(windows) { "python" } else { "python3" } }
+    fn override_env(&self) -> &'static str { "PAYJAR_PYTHON" }
+    fn suffix(&self) -> &'static str { ".py" }
+    fn source(&self) -> &'static str { include_str!("bridge/python.py") }
+}
 struct Node;
 impl RuntimeAdapter for Node {
     fn language(&self) -> &'static str { "javascript" }
@@ -96,9 +106,10 @@ impl Worker {
         let executable = std::env::var_os(adapter.override_env())
             .unwrap_or_else(|| adapter.executable().into());
         let mut command = Command::new(&executable);
-        if adapter.language() == "python" { command.args(["-I", "-S"]); }
-        let mut child = command.arg(&*script).arg(root)
-            .current_dir(project).stdin(Stdio::piped()).stdout(Stdio::piped())
+        if matches!(adapter.language(), "python" | "rust") { command.args(["-I", "-S"]); }
+        command.arg(&*script).arg(root);
+        if adapter.language() == "rust" { command.arg("--native-rust"); }
+        let mut child = command.current_dir(project).stdin(Stdio::piped()).stdout(Stdio::piped())
             .stderr(Stdio::inherit()).spawn().map_err(|e| format!(
                 "Cannot start {} runtime ({:?}): {}. Install {} or set {}.",
                 adapter.language(), executable, e, adapter.executable(), adapter.override_env()))?;
@@ -253,7 +264,10 @@ impl BridgeManager {
             (record["language"].as_str().ok_or("Missing package language")?,
              record["module"].as_str().ok_or("Missing package import name")?, false)
         } else { ("python", base, true) };
-        let adapters: [&dyn RuntimeAdapter; 3] = [&Python, &Node, &Lua];
+        if language == "rust" && (registry_root.is_none() || !suffix.is_empty()) {
+            return Err("Native Rust imports require a locked registry package without submodules".into());
+        }
+        let adapters: [&dyn RuntimeAdapter; 4] = [&Python, &Node, &Lua, &NativeRust];
         let adapter = adapters.into_iter().find(|a| a.language() == language)
             .ok_or_else(|| format!("No runtime adapter for {language}"))?;
         let separator = adapter.submodule_separator();
@@ -264,6 +278,9 @@ impl BridgeManager {
             return Err("Invalid foreign module name".into());
         }
         let root = registry_root.unwrap_or_else(|| project.join(".pjpm/foreign").join(language));
+        if language == "rust" && root.is_symlink() {
+            return Err("Unsafe native runtime directory".into());
+        }
         if !stdlib && !root.is_dir() {
             return Err(format!("{base}: missing runtime package cache; run pjpm install"));
         }
