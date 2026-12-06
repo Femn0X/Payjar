@@ -87,6 +87,7 @@ struct Worker {
     serial: u64,
     language: String,
     failed: bool,
+    pending_releases: Rc<RefCell<Vec<u64>>>,
     _script: tempfile::TempPath,
 }
 impl Worker {
@@ -151,7 +152,8 @@ impl Worker {
             }
         });
         Ok(Self { child, input: Some(input), output, serial: 0,
-            language: adapter.language().into(), failed: false, _script: script })
+            language: adapter.language().into(), failed: false,
+            pending_releases: Rc::new(RefCell::new(Vec::new())), _script: script })
     }
     fn terminate(&mut self) {
         if self.failed { return; }
@@ -160,8 +162,21 @@ impl Worker {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-    fn request(&mut self, mut q: Json) -> Result<Json> {
+    fn request(&mut self, q: Json) -> Result<Json> {
         super::sdk::deny_if_embedded("foreign runtime request");
+        // A dropped Rust handle must never do IPC from Drop (it might be
+        // inside an existing worker borrow). Flush queued leases before the
+        // next request instead. The Python/native transport owns refcounts.
+        let pending = std::mem::take(&mut *self.pending_releases.borrow_mut());
+        for batch in pending.chunks(1024) {
+            if let Err(error) = self.request_wire(json!({"op":"release","objects":batch})) {
+                self.terminate();
+                return Err(error);
+            }
+        }
+        self.request_wire(q)
+    }
+    fn request_wire(&mut self, mut q: Json) -> Result<Json> {
         if self.failed { return Err(format!("{} runtime is no longer available", self.language)); }
         self.serial += 1;
         q["id"] = json!(self.serial);
@@ -355,10 +370,22 @@ impl BridgeManager {
     }
 }
 
+// Each decoded Python reference owns one lease; Rust clones share it.
+struct RemoteLease {
+    id: u64,
+    pending: Rc<RefCell<Vec<u64>>>,
+}
+impl Drop for RemoteLease {
+    fn drop(&mut self) {
+        self.pending.borrow_mut().push(self.id);
+    }
+}
+
 #[derive(Clone)]
 pub struct Remote {
     worker: Shared,
     id: u64,
+    _lease: Option<Rc<RemoteLease>>,
 }
 impl fmt::Debug for Remote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -437,9 +464,16 @@ fn decode(worker: &Shared, value: Json) -> Result<Value> {
         Json::Number(n) => Value::Float(n.as_f64().ok_or("Invalid foreign number")?),
         Json::Object(ref o) if o.contains_key("int") => Value::Int(o["int"].as_str()
             .ok_or("Invalid foreign integer")?.parse().map_err(|_| "Foreign integer outside i64 range")?),
-        Json::Object(ref o) if o.contains_key("ref") => Value::Foreign(Remote {
-            worker: worker.clone(), id: o["ref"].as_u64().ok_or("Invalid remote handle")?,
-        }),
+        Json::Object(ref o) if o.contains_key("ref") => {
+            let id = o["ref"].as_u64().ok_or("Invalid remote handle")?;
+            let lease = {
+                let w = worker.borrow();
+                matches!(w.language.as_str(), "python" | "rust").then(|| Rc::new(RemoteLease {
+                    id, pending: w.pending_releases.clone(),
+                }))
+            };
+            Value::Foreign(Remote { worker: worker.clone(), id, _lease: lease })
+        },
         _ => return Err("Invalid bridge value".into()),
     })
 }
