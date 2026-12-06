@@ -109,7 +109,9 @@ class NativeModule:
                 status = self.invoke(ctypes.cast(buf, ctypes.c_void_p), len(payload), reply, None)
                 if reply_count != 1 or len(replies) != 1:
                     raise ValueError("native ABI must return exactly one valid reply")
-                result = json.loads(replies[0])
+                def reject_constant(token):
+                    raise ValueError(f"invalid native JSON constant: {token}")
+                result = json.loads(replies[0].decode("utf-8"), parse_constant=reject_constant)
                 if status != 0:
                     raise RuntimeError(str(result))
                 return result
