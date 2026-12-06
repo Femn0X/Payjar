@@ -355,6 +355,11 @@ impl BridgeManager {
             return Err(format!("{base}: missing runtime package cache; run pjpm install"));
         }
         let key = format!("{}:{}:{}", root.display(), language, environment_python);
+        // A failed worker cannot serve new imports. Old handles keep their
+        // failed worker and do not silently migrate into a new object table.
+        if self.workers.get(&key).is_some_and(|worker| worker.borrow().failed) {
+            self.workers.remove(&key);
+        }
         if !self.workers.contains_key(&key) {
             let worker = Rc::new(RefCell::new(Worker::start(adapter, &project, &root, environment_python)?));
             ACTIVE_WORKERS.with(|workers| {
@@ -523,6 +528,30 @@ mod tests {
             else { panic!("expected environment Python module") };
         assert!(!managed.same(&environment));
         assert!(manager.import(project, "python:payjar_cwd_only_fixture").is_err());
+    }
+
+    #[test]
+    fn python_remote_leases_follow_clones_and_independent_decodes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut manager = BridgeManager::default();
+        let Value::Foreign(module) = manager.import(root.path(), "collections").unwrap()
+            else { panic!("module") };
+        let Value::Foreign(first) = module.get("deque") else { panic!("deque") };
+        let copy = first.clone();
+        let Value::Foreign(second) = module.get("deque") else { panic!("deque") };
+        assert!(first.same(&second));
+        let id = first.id;
+        drop(first);
+        drop(second);
+        // Flush the independently acquired lease; the clone still owns one.
+        assert!(module.request(json!({"op":"display"})).is_ok());
+        assert!(copy.request(json!({"op":"display"})).is_ok());
+        drop(copy);
+        assert!(module.request(json!({"op":"display"})).is_ok());
+        let stale = module.worker.borrow_mut().request(json!({"op":"display","object":id}));
+        assert!(stale.unwrap_err().contains("KeyError"));
+        let Value::Foreign(fresh) = module.get("deque") else { panic!("deque") };
+        assert_ne!(fresh.id, id);
     }
 
     #[test]
