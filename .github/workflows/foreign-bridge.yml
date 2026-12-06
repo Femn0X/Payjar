@@ -33,7 +33,7 @@ jobs:
       - run: cargo check --all-targets
       - run: cargo check --no-default-features --lib
       - run: cargo test --no-default-features --test sdk_native
-      - run: cargo test
+      - run: cargo test --all-targets
       - run: python -m py_compile pjpm.py src/payjar/bridge/python.py
       - run: node --check src/payjar/bridge/node.cjs
       - run: node --test tests/node_bridge_paths.cjs
