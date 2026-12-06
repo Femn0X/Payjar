@@ -19,8 +19,11 @@ if not native_mode and not environment_mode:
     sys.path.append(sys.argv[1])
 objects = {}
 identities = {}
+references = {}
+next_handle = 1
 
 def encode(value):
+    global next_handle
     if value is None or type(value) in (str, bool):
         return value
     if type(value) is int:
@@ -33,10 +36,23 @@ def encode(value):
         return value
     key = identities.get(id(value))
     if key is None:
-        key = len(objects) + 1
+        key = next_handle
+        next_handle += 1
         identities[id(value)] = key
         objects[key] = value
+        references[key] = 0
+    references[key] += 1
     return {"ref": key}
+
+def release(keys):
+    for key in keys:
+        if type(key) is not int or key not in references:
+            raise ValueError("invalid remote handle release")
+        references[key] -= 1
+        if references[key] == 0:
+            value = objects.pop(key)
+            del identities[id(value)]
+            del references[key]
 
 def decode(value):
     if isinstance(value, dict):
@@ -82,14 +98,17 @@ class NativeModule:
                 if len(payload) > 8 * 1024 * 1024:
                     raise ValueError("native request too large")
                 replies = []
+                reply_count = 0
                 @self.reply_type
                 def reply(ctx, data, size):
-                    if data and size <= 8 * 1024 * 1024 and not replies:
+                    nonlocal reply_count
+                    reply_count += 1
+                    if reply_count == 1 and data and 0 < size <= 8 * 1024 * 1024:
                         replies.append(ctypes.string_at(data, size))
                 buf = ctypes.create_string_buffer(payload)
                 status = self.invoke(ctypes.cast(buf, ctypes.c_void_p), len(payload), reply, None)
-                if len(replies) != 1:
-                    raise ValueError("native ABI returned no valid reply")
+                if reply_count != 1 or len(replies) != 1:
+                    raise ValueError("native ABI must return exactly one valid reply")
                 result = json.loads(replies[0])
                 if status != 0:
                     raise RuntimeError(str(result))
@@ -122,6 +141,9 @@ def execute(q):
                 if environment_mode else "install with pjpm add python:PACKAGE or run pjpm install"
             )
             raise ModuleNotFoundError(f"{exc}; {instruction}", name=exc.name) from exc
+    if op == "release":
+        release(q["objects"])
+        return None
     obj = objects[q["object"]]
     if op == "get":
         return encode(getattr(obj, q["name"]))
