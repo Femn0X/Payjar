@@ -193,7 +193,7 @@ From a project directory:
 
 ```bash
 python3 /path/to/Payjar/pjpm.py init
-python3 /path/to/Payjar/pjpm.py add pygame
+python3 /path/to/Payjar/pjpm.py add python:pygame
 python3 /path/to/Payjar/pjpm.py add npm:lodash
 ```
 
@@ -218,7 +218,7 @@ provisioned with a per-package runtime tree. Registry package authors can use
 Example `main.pj` (the default binary target created by `pjpm init`):
 
 ```text
-import pygame;
+import "python:pygame" as pygame;
 import lodash as ld;
 
 public class main(@self) {
@@ -236,6 +236,44 @@ public class main(@self) {
 Run from the project directory with `PJC run` (or `Payjar run` if the executable
 has not been renamed), or `cargo run --manifest-path /path/to/Payjar/Cargo.toml -- run`.
 When needed, set `PAYJAR_PJPM` to the absolute path to pjpm.py.
+
+#### Runtime-qualified imports
+
+A bare import retains existing local Payjar and built-in priority. For foreign
+runtime imports, a locked registry package is selected from its exact lockfile
+entry and bridge metadata; a declared foreign alias is selected from the
+installed foreign index. If both claim the same bare alias, resolution fails
+with an ambiguity diagnostic instead of selecting the registry implementation.
+Registry metadata is never reinterpreted as a Python import.
+
+Use quoted selectors to make the intended runtime explicit:
+
+```text
+import "python:pygame" as pygame;
+import "rust:pygame" as native_game;
+import "npm:lodash" as ld;
+import "lua:lfs" as lfs;
+```
+
+`registry:NAME` selects a locked foreign-runtime registry package regardless of
+its adapter; `rust:NAME` additionally requires native Rust. Ordinary Payjar
+source libraries continue to use ordinary imports. Python, npm and Lua selectors
+use installed foreign aliases, not registry aliases. For Python only, when no
+matching managed alias exists, the selector imports from the selected Python
+interpreter's environment. Undeclared environment packages are intentionally
+not candidates for bare imports. Alternatively install with a distinct alias,
+e.g. `pjpm add python:pygame --as py_game` and `import py_game;`.
+
+Set `PAYJAR_PYTHON` to an absolute path to the Python executable in your virtual
+environment (on Windows, its Scripts/python.exe). Otherwise Payjar uses
+python3 on Unix or python on Windows via PATH. Install environment dependencies
+with that same interpreter's `-m pip install pygame`. Managed workers retain
+`-I -S` and use the explicit installation tree; environment Python workers use
+`-I` and enable interpreter site initialization, including virtual-environment
+site-packages, but ignore PYTHONPATH and user site-packages. They do not add
+the current working directory. Native Rust stays on `-I -S` and its stable
+`payjar_call_v1` ABI. These are separate workers; interpreter site packages and
+site startup hooks execute trusted code, not sandboxed code.
 
 Python standard library modules can also be imported directly (except when
 a native module of the same name takes precedence):
@@ -282,7 +320,7 @@ third-party code with your account's permissions. Install packages you trust.
 The current implementation does not automatically install system runtimes,
 resolve versions across different foreign package managers, or provide
 Python keyword arguments, arbitrary Payjar callbacks, cross-worker object
-passing, a native ABI adapter, or adapters for all other languages. Lua
+passing, or adapters for all other languages. Lua
 uses zero-based Payjar indexing mapped to one-based Lua arrays; Lua methods
 that require a self argument need that argument explicitly. Node supports
 CommonJS and ES classes; ESM-only package resolution is limited. Objects
