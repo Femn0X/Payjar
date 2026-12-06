@@ -21,7 +21,7 @@ Do not delete the lock or cache indiscriminately.
 In your Payjar entry point:
 
 ```
-import pygame;
+import "rust:pygame" as pygame;
 println(pygame.version());
 println(pygame.init());
 println(pygame.vec_length(3, 4));
@@ -30,7 +30,11 @@ println(pygame.vec_length(3, 4));
 Expected results are 0.1.1, 0, and 5 (numeric formatting may vary).
 The release also exports vec_normalized, rect_collides and rect_contains.
 It does not expose Surface or Event objects, create windows, or implement the
-full Python Pygame API.
+full Python Pygame API. If you also install PyPI Pygame, choose
+`import "python:pygame" as pg;` and `import "rust:pygame" as native_game;`.
+A bare foreign import with both a locked registry package and a managed
+foreign alias of the same name is rejected as ambiguous; registry metadata
+continues to select the native ABI for the explicit Rust import.
 
 ## Package authors
 

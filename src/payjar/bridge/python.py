@@ -10,12 +10,20 @@ wire = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
 native_mode = sys.argv[2:] == ["--native-rust"]
-if not native_mode:
+environment_mode = sys.argv[2:] == ["--environment-python"]
+if sys.argv[2:] not in ([], ["--native-rust"], ["--environment-python"]):
+    raise ValueError("invalid Python worker mode")
+if not native_mode and not environment_mode:
+    # Only the validated, project-managed runtime tree is added. Never add
+    # the project cwd for explicit interpreter/site-package imports.
     sys.path.append(sys.argv[1])
 objects = {}
 identities = {}
+references = {}
+next_handle = 1
 
 def encode(value):
+    global next_handle
     if value is None or type(value) in (str, bool):
         return value
     if type(value) is int:
@@ -28,10 +36,23 @@ def encode(value):
         return value
     key = identities.get(id(value))
     if key is None:
-        key = len(objects) + 1
+        key = next_handle
+        next_handle += 1
         identities[id(value)] = key
         objects[key] = value
+        references[key] = 0
+    references[key] += 1
     return {"ref": key}
+
+def release(keys):
+    for key in keys:
+        if type(key) is not int or key not in references:
+            raise ValueError("invalid remote handle release")
+        references[key] -= 1
+        if references[key] == 0:
+            value = objects.pop(key)
+            del identities[id(value)]
+            del references[key]
 
 def decode(value):
     if isinstance(value, dict):
@@ -77,15 +98,20 @@ class NativeModule:
                 if len(payload) > 8 * 1024 * 1024:
                     raise ValueError("native request too large")
                 replies = []
+                reply_count = 0
                 @self.reply_type
                 def reply(ctx, data, size):
-                    if data and size <= 8 * 1024 * 1024 and not replies:
+                    nonlocal reply_count
+                    reply_count += 1
+                    if reply_count == 1 and data and 0 < size <= 8 * 1024 * 1024:
                         replies.append(ctypes.string_at(data, size))
                 buf = ctypes.create_string_buffer(payload)
                 status = self.invoke(ctypes.cast(buf, ctypes.c_void_p), len(payload), reply, None)
-                if len(replies) != 1:
-                    raise ValueError("native ABI returned no valid reply")
-                result = json.loads(replies[0])
+                if reply_count != 1 or len(replies) != 1:
+                    raise ValueError("native ABI must return exactly one valid reply")
+                def reject_constant(token):
+                    raise ValueError(f"invalid native JSON constant: {token}")
+                result = json.loads(replies[0].decode("utf-8"), parse_constant=reject_constant)
                 if status != 0:
                     raise RuntimeError(str(result))
                 return result
@@ -109,7 +135,17 @@ def execute(q):
             return encode(native_modules[name])
         if q.get("stdlib") and name.split(".")[0] not in sys.stdlib_module_names:
             raise ModuleNotFoundError(f"{name}: install with pjpm add first")
-        return encode(importlib.import_module(name))
+        try:
+            return encode(importlib.import_module(name))
+        except ModuleNotFoundError as exc:
+            instruction = (
+                "install the dependency in the PAYJAR_PYTHON interpreter or use pjpm add python:PACKAGE"
+                if environment_mode else "install with pjpm add python:PACKAGE or run pjpm install"
+            )
+            raise ModuleNotFoundError(f"{exc}; {instruction}", name=exc.name) from exc
+    if op == "release":
+        release(q["objects"])
+        return None
     obj = objects[q["object"]]
     if op == "get":
         return encode(getattr(obj, q["name"]))

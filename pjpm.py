@@ -1153,7 +1153,7 @@ def add_foreign(args, language=None):
     records = read_foreign()
     records[alias] = {"name": name, "language": language, "version": version, "module": module}
     write_foreign(FOREIGN_MANIFEST, install_foreign(records))
-    print(f"installed foreign package {name} [{language}], import {alias};")
+    print(f'installed foreign package {name} [{language}], import "{language}:{alias}" as {alias};')
 
 
 

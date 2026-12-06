@@ -1182,6 +1182,15 @@ fn load_folder_package(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug
 
 #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
 fn load_folder_package_recursive(env: &mut Env, pkg_name: &str, alias: Option<&str>, debug: bool, stack: &mut Vec<String>) -> Result<(), String> {
+    // Quoted runtime-qualified imports already parse as a single name.
+    // Dispatch them before local/builtin resolution, without changing ordinary imports.
+    #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
+    if let Some((_, name)) = pkg_name.split_once(':') {
+        let value = env.bridge.import(&env.package_root, pkg_name)?;
+        let binding = alias.unwrap_or_else(|| name.rsplit('.').next().unwrap_or(name));
+        Scope::set_declare(&env.scope, binding, value, false);
+        return Ok(());
+    }
     if load_builtin_package(env, pkg_name, alias, debug) { return Ok(()); }
 
     // Package names must be plain identifiers: no path traversal.
