@@ -90,7 +90,7 @@ struct Worker {
     _script: tempfile::TempPath,
 }
 impl Worker {
-    fn start(adapter: &dyn RuntimeAdapter, project: &Path, root: &Path) -> Result<Self> {
+    fn start(adapter: &dyn RuntimeAdapter, project: &Path, root: &Path, environment_python: bool) -> Result<Self> {
         super::sdk::deny_if_embedded("foreign runtime startup");
         let project = project.canonicalize().map_err(|e| format!("Cannot resolve project: {e}"))?;
         if root.exists() {
@@ -106,9 +106,16 @@ impl Worker {
         let executable = std::env::var_os(adapter.override_env())
             .unwrap_or_else(|| adapter.executable().into());
         let mut command = Command::new(&executable);
-        if matches!(adapter.language(), "python" | "rust") { command.args(["-I", "-S"]); }
+        // Managed Python and native ABI workers do not process site packages.
+        // Explicit environment imports retain isolated mode but enable the
+        // selected interpreter's site initialization (including its venv).
+        if matches!(adapter.language(), "python" | "rust") {
+            command.arg("-I");
+            if !environment_python { command.arg("-S"); }
+        }
         command.arg(&*script).arg(root);
         if adapter.language() == "rust" { command.arg("--native-rust"); }
+        if environment_python { command.arg("--environment-python"); }
         let mut child = command.current_dir(project).stdin(Stdio::piped()).stdout(Stdio::piped())
             .stderr(Stdio::inherit()).spawn().map_err(|e| format!(
                 "Cannot start {} runtime ({:?}): {}. Install {} or set {}.",
@@ -217,6 +224,15 @@ impl Drop for BridgeManager {
 impl BridgeManager {
     pub fn import(&mut self, project: &Path, name: &str) -> Result<Value> {
         super::sdk::deny_if_embedded("foreign package import");
+        let (selector, name) = match name.split_once(':') {
+            Some(("python" | "pypi", name)) => (Some("python"), name),
+            Some(("npm" | "node" | "javascript", name)) => (Some("javascript"), name),
+            Some(("lua" | "luarocks", name)) => (Some("lua"), name),
+            Some(("registry", name)) => (Some("registry"), name),
+            Some(("rust", name)) => (Some("rust"), name),
+            Some((other, _)) => return Err(format!("Unknown runtime selector {other}")),
+            None => (None, name),
+        };
         if !name.split('.').all(|segment| !segment.is_empty()
             && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
             return Err("Invalid foreign package alias".into());
@@ -227,15 +243,27 @@ impl BridgeManager {
             serde_json::from_str(&fs::read_to_string(&path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Invalid foreign package metadata: {e}"))?
         } else { json!({}) };
+        if !metadata.is_object() {
+            return Err("Invalid foreign package metadata: expected an object".into());
+        }
         let project = project.canonicalize().map_err(|e| e.to_string())?;
         let (base, suffix) = name.split_once('.').unwrap_or((name, ""));
         let mut registry_root = None;
         let mut registry_record = None;
         let lock_path = project.join("pjpm.lock");
-        if lock_path.is_file() {
+        let foreign_record = metadata.get(base);
+        let registry_selected = matches!(selector, None | Some("registry" | "rust"));
+        if registry_selected && lock_path.is_symlink() {
+            return Err("Unsafe registry lockfile path".into());
+        }
+        if registry_selected && lock_path.is_file() {
             let lock: Json = serde_json::from_str(&fs::read_to_string(&lock_path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Invalid pjpm.lock: {e}"))?;
-            if let Some(entry) = lock["packages"].as_array().and_then(|p| p.iter().find(|r| r["name"].as_str() == Some(base))) {
+            let packages = lock["packages"].as_array().ok_or("Invalid pjpm.lock: missing packages array")?;
+            if let Some(entry) = packages.iter().find(|r| r["name"].as_str() == Some(base)) {
+                if selector.is_none() && foreign_record.is_some() {
+                    return Err(format!("{base}: ambiguous import; both registry and foreign alias are declared. Use an explicit runtime import (e.g. import \"registry:{base}\" as {base}; or import \"python:{base}\" as {base};), or assign a distinct foreign alias with pjpm add --as"));
+                }
                 let version = entry["version"].as_str().ok_or("Missing locked version")?;
                 if version.is_empty() || matches!(version, "." | "..")
                     || !version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'.'|b'_'|b'-'|b'+')) {
@@ -243,6 +271,9 @@ impl BridgeManager {
                 }
                 let cache = project.join(".pjpm/packages");
                 let dir = cache.join(base).join(version);
+                if cache.is_symlink() || cache.join(base).is_symlink() || dir.is_symlink() {
+                    return Err("Unsafe registry package cache path".into());
+                }
                 if dir.is_dir() {
                     let actual = dir.canonicalize().map_err(|e| e.to_string())?;
                     if !actual.starts_with(&cache) { return Err("Registry package escapes cache".into()); }
@@ -259,11 +290,26 @@ impl BridgeManager {
                 }
             }
         }
-        let record = registry_record.as_ref().or_else(|| metadata.get(base));
+        if matches!(selector, Some("registry" | "rust")) && registry_record.is_none() {
+            return Err(format!("{base}: no locked registry runtime; run pjpm add {base} and pjpm install"));
+        }
+        let record = if registry_selected {
+            registry_record.as_ref().or(foreign_record)
+        } else {
+            foreign_record.filter(|r| r["language"].as_str() == selector)
+        };
+        let environment_python = selector == Some("python") && record.is_none();
         let (language, module, stdlib) = if let Some(record) = record {
             (record["language"].as_str().ok_or("Missing package language")?,
              record["module"].as_str().ok_or("Missing package import name")?, false)
+        } else if environment_python {
+            ("python", base, false)
+        } else if selector.is_some() {
+            return Err(format!("{base}: no matching foreign alias; install with pjpm add or choose the correct alias"));
         } else { ("python", base, true) };
+        if selector == Some("rust") && language != "rust" {
+            return Err(format!("{base}: locked registry package is not native Rust"));
+        }
         if language == "rust" && (registry_root.is_none() || !suffix.is_empty()) {
             return Err("Native Rust imports require a locked registry package without submodules".into());
         }
@@ -277,16 +323,19 @@ impl BridgeManager {
             || module.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
             return Err("Invalid foreign module name".into());
         }
-        let root = registry_root.unwrap_or_else(|| project.join(".pjpm/foreign").join(language));
-        if language == "rust" && root.is_symlink() {
-            return Err("Unsafe native runtime directory".into());
+        let root = if environment_python { project.clone() } else {
+            registry_root.unwrap_or_else(|| project.join(".pjpm/foreign").join(language))
+        };
+        if !environment_python && (root.is_symlink()
+            || root.parent().is_some_and(Path::is_symlink)) {
+            return Err("Unsafe foreign runtime directory".into());
         }
-        if !stdlib && !root.is_dir() {
+        if !stdlib && !environment_python && !root.is_dir() {
             return Err(format!("{base}: missing runtime package cache; run pjpm install"));
         }
-        let key = format!("{}:{}", root.display(), language);
+        let key = format!("{}:{}:{}", root.display(), language, environment_python);
         if !self.workers.contains_key(&key) {
-            let worker = Rc::new(RefCell::new(Worker::start(adapter, &project, &root)?));
+            let worker = Rc::new(RefCell::new(Worker::start(adapter, &project, &root, environment_python)?));
             ACTIVE_WORKERS.with(|workers| {
                 let mut workers = workers.borrow_mut();
                 workers.retain(|entry| entry.strong_count() > 0);
