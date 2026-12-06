@@ -10,7 +10,12 @@ wire = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
 native_mode = sys.argv[2:] == ["--native-rust"]
-if not native_mode:
+environment_mode = sys.argv[2:] == ["--environment-python"]
+if sys.argv[2:] not in ([], ["--native-rust"], ["--environment-python"]):
+    raise ValueError("invalid Python worker mode")
+if not native_mode and not environment_mode:
+    # Only the validated, project-managed runtime tree is added. Never add
+    # the project cwd for explicit interpreter/site-package imports.
     sys.path.append(sys.argv[1])
 objects = {}
 identities = {}
@@ -109,7 +114,14 @@ def execute(q):
             return encode(native_modules[name])
         if q.get("stdlib") and name.split(".")[0] not in sys.stdlib_module_names:
             raise ModuleNotFoundError(f"{name}: install with pjpm add first")
-        return encode(importlib.import_module(name))
+        try:
+            return encode(importlib.import_module(name))
+        except ModuleNotFoundError as exc:
+            instruction = (
+                "install the dependency in the PAYJAR_PYTHON interpreter or use pjpm add python:PACKAGE"
+                if environment_mode else "install with pjpm add python:PACKAGE or run pjpm install"
+            )
+            raise ModuleNotFoundError(f"{exc}; {instruction}", name=exc.name) from exc
     obj = objects[q["object"]]
     if op == "get":
         return encode(getattr(obj, q["name"]))
