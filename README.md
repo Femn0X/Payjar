@@ -323,8 +323,10 @@ Python keyword arguments, arbitrary Payjar callbacks, cross-worker object
 passing, or adapters for all other languages. Lua
 uses zero-based Payjar indexing mapped to one-based Lua arrays; Lua methods
 that require a self argument need that argument explicitly. Node supports
-CommonJS and ES classes; ESM-only package resolution is limited. Objects
-remain in the worker's handle table until shutdown.
+CommonJS and ES classes; ESM-only package resolution is limited. Python and native ABI handles are released after their last Payjar lease is
+dropped and the next worker request is sent. JavaScript and Lua objects remain
+in the worker's handle table until shutdown. All workers are shut down when
+the interpreter environment ends.
 
 To add a language, implement the RuntimeAdapter descriptor in
 `src/payjar/runtime_bridge.rs`, supply a worker implementing the same
