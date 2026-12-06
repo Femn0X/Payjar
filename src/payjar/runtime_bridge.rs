@@ -252,6 +252,12 @@ impl BridgeManager {
         let mut registry_record = None;
         let lock_path = project.join("pjpm.lock");
         let foreign_record = metadata.get(base);
+        if let Some(record) = foreign_record {
+            if !matches!(record["language"].as_str(), Some("python" | "javascript" | "lua"))
+                || record["module"].as_str().is_none() {
+                return Err(format!("{base}: invalid foreign alias metadata; run pjpm install"));
+            }
+        }
         let registry_selected = matches!(selector, None | Some("registry" | "rust"));
         if registry_selected && lock_path.is_symlink() {
             return Err("Unsafe registry lockfile path".into());
@@ -441,6 +447,50 @@ fn decode(worker: &Shared, value: Json) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_qualified_imports_resolve_collisions_without_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        let managed = project.join(".pjpm/foreign/python");
+        let registry = project.join(".pjpm/packages/collisionfixture/1.0.0");
+        fs::create_dir_all(&managed).unwrap();
+        fs::create_dir_all(registry.join(".pjpm-runtime")).unwrap();
+        fs::write(managed.join("collisionfixture.py"), "VALUE = 42\n").unwrap();
+        fs::write(project.join(".pjpm/foreign.json"),
+            r#"{"collisionfixture":{"language":"python","module":"collisionfixture"}}"#).unwrap();
+        fs::write(project.join("pjpm.lock"),
+            r#"{"packages":[{"name":"collisionfixture","version":"1.0.0"}]}"#).unwrap();
+        fs::write(registry.join(".pjpm-bridge.json"),
+            r#"{"language":"rust","module":"collisionfixture"}"#).unwrap();
+
+        let mut manager = BridgeManager::default();
+        assert!(manager.import(project, "collisionfixture").unwrap_err().contains("ambiguous import"));
+        let Value::Foreign(module) = manager.import(project, "python:collisionfixture").unwrap()
+            else { panic!("expected managed Python module") };
+        assert_eq!(module.get("VALUE").as_int(), 42);
+        assert!(manager.import(project, "rust:collisionfixture").unwrap_err().contains("missing or unsafe native library"));
+        fs::remove_file(registry.join(".pjpm-bridge.json")).unwrap();
+        assert!(manager.import(project, "registry:collisionfixture").unwrap_err().contains("no prepared runtime"));
+        // Selecting Python explicitly must not fall through to a broken registry entry.
+        let Value::Foreign(again) = manager.import(project, "python:collisionfixture").unwrap()
+            else { panic!("expected Python module") };
+        assert!(module.same(&again));
+    }
+
+    #[test]
+    fn explicit_environment_worker_is_separate_and_excludes_project_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path();
+        fs::write(project.join("payjar_cwd_only_fixture.py"), "VALUE = 42\n").unwrap();
+        let mut manager = BridgeManager::default();
+        let Value::Foreign(managed) = manager.import(project, "collections").unwrap()
+            else { panic!("expected managed Python module") };
+        let Value::Foreign(environment) = manager.import(project, "python:collections").unwrap()
+            else { panic!("expected environment Python module") };
+        assert!(!managed.same(&environment));
+        assert!(manager.import(project, "python:payjar_cwd_only_fixture").is_err());
+    }
+
     #[test]
     fn python_stdlib_and_remote_identity() {
         let root = tempfile::tempdir().unwrap();
