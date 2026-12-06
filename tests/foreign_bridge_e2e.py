@@ -80,6 +80,30 @@ public class main(@self) {
         for value in ("64", "7", "10", "1", "caught foreign exception"):
             self.assertIn(value, lines)
 
+    def test_explicit_python_runtime_nested_modules(self):
+        lines = self.output("""
+import "python:pygame" as pg;
+import "python:collections" as co;
+import "python:os.path" as paths;
+public class main(@self) {
+    println(pg.version.ver);
+    println(pg.display.set_mode);
+    println(pg.init);
+    pg.init();
+    let screen: Any = pg.display.set_mode([64, 48]);
+    println(screen.get_width());
+    pg.display.flip();
+    pg.quit();
+    let queue: Any = co.deque([3, 5]);
+    println(queue[1]);
+    println(paths.basename("example.txt"));
+}
+""")
+        self.assertIn("64", lines)
+        self.assertIn("5", lines)
+        self.assertIn("example.txt", lines)
+        self.assertTrue(any("set_mode" in line for line in lines), lines)
+
     def test_node_remote_arrays_and_iteration(self):
         lines = self.output("""
 import lodash as ld;
