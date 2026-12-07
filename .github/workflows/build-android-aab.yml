@@ -8,6 +8,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      sign_release:
+        description: 'Sign the AAB with the Google Play upload key'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -75,7 +80,63 @@ jobs:
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: android-app-bundle
+          name: android-app-bundle-unsigned
           path: react-ide/android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 14
+
+  sign-release:
+    name: Sign Google Play upload bundle
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.sign_release
+    runs-on: ubuntu-latest
+    environment: android-release
+    steps:
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download unsigned AAB
+        uses: actions/download-artifact@v4
+        with:
+          name: android-app-bundle-unsigned
+          path: unsigned
+
+      - name: Sign AAB with upload key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing Android signing secret: $name"
+              exit 1
+            fi
+          done
+          umask 077
+          keystore="$(mktemp "$RUNNER_TEMP/android-upload.XXXXXX")"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset ANDROID_KEYSTORE_BASE64
+          shopt -s nullglob
+          bundles=(unsigned/*.aab)
+          if [[ ${#bundles[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one unsigned AAB"
+            exit 1
+          fi
+          mkdir -p signed
+          jarsigner -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -keypass:env ANDROID_KEY_PASSWORD -signedjar signed/payjar-release.aab "${bundles[0]}" "$ANDROID_KEY_ALIAS"
+          jarsigner -verify signed/payjar-release.aab
+
+      - name: Upload signed AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-app-bundle-signed
+          path: signed/payjar-release.aab
           if-no-files-found: error
           retention-days: 14
