@@ -1,4 +1,3 @@
-
 name: Android App Bundle Build
 
 on:
@@ -9,6 +8,9 @@ on:
     branches:
       - main
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -23,21 +25,55 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: react-ide/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version 0.2.129 --locked
+
+      - name: Build shared WASM runtime
+        env:
+          RUSTFLAGS: '-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false'
+        run: |
+          cargo +nightly build -Zbuild-std=std,panic_unwind --manifest-path bindings/wasm/Cargo.toml --target wasm32-unknown-unknown --release
+          wasm-bindgen --target web --out-dir bindings/wasm/pkg-web bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+          wasm-bindgen --target nodejs --out-dir bindings/wasm/pkg-node bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+          node bindings/wasm/build-npm.mjs
+
+      - name: Build web assets and sync Android
+        working-directory: react-ide
+        run: |
+          npm ci
+          npm run build
+          npx cap sync android
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission
-        run: chmod +x gradlew
-
       - name: Build Release Bundle
-        run: ./gradlew bundleRelease
+        working-directory: react-ide/android
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease --stacktrace
 
       - name: Upload AAB Artifact
         uses: actions/upload-artifact@v4
         with:
           name: android-app-bundle
-          path: app/build/outputs/bundle/release/*.aab
+          path: react-ide/android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
           retention-days: 14
