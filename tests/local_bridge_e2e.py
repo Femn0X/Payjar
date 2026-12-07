@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -85,6 +86,8 @@ class LocalBridges(unittest.TestCase):
                 self.assertIn("ordinary output", result.stderr)
 
     def test_cli_imports(self):
+        subprocess.run([sys.executable, str(REPO / "pjpm.py"),
+                        "init", "local_bridge_test"], cwd=self.root, check=True, timeout=30)
         (self.root / "main.pj").write_text("""
 import "ruby:nested.fixture" as rb;
 import "php:nested.fixture" as ph;
@@ -102,7 +105,7 @@ public class main(@self) {
     try { ph.fail(); } except(e) { println("caught"); }
 }
 """, encoding="utf-8")
-        result = subprocess.run([str(BINARY), str(self.root / "main.pj")],
+        result = subprocess.run([str(BINARY), "run"],
                                 cwd=self.root, capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines()[-6:], ["42", "42", "7", "3", "6", "caught"])
