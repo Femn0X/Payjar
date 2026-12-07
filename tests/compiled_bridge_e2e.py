@@ -106,8 +106,25 @@ class CompiledBridges(unittest.TestCase):
         self.assertEqual(r[14]["result"], "Grüße 🌍\n")
 
     def test_cli_mixed_project(self):
-        subprocess.run([sys.executable, str(REPO / "pjpm.py"), "init", "compiled_bridge_test"],
-                       cwd=self.root, check=True, timeout=30)
+        (self.root / "config.toml").write_text("""
+[package]
+name = "compiled_bridge_test"
+version = "0.1.0"
+language = "payjar"
+default-run = "main"
+
+[[bin]]
+name = "main"
+path = "main.pj"
+
+[[bin]]
+name = "helper"
+path = "helper.pj"
+""", encoding="utf-8")
+        (self.root / "helper.pj").write_text("""
+import "c:calculator" as cmod;
+public class main(@self) { println(cmod.answer()); }
+""", encoding="utf-8")
         (self.root / "main.pj").write_text("""
 import "c:calculator" as cmod;
 import "c++:calculator" as cppmod;
@@ -120,13 +137,15 @@ public class main(@self) {
     println(jmod.add(20, 22));
     let instance: Any = jmod(40);
     println(instance.increment(2));
+    println(jmod.payjarAnswer());
+    println(gomod.payjarAnswer());
     try { jmod.fail(); } except(e) { println("caught"); }
 }
 """, encoding="utf-8")
         result = subprocess.run([str(BINARY), "run"], cwd=self.root,
                                 capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines()[-6:], ["42"] * 5 + ["caught"])
+        self.assertEqual(result.stdout.splitlines()[-8:], ["42"] * 7 + ["caught"])
 
 
 if __name__ == "__main__":

@@ -13,6 +13,9 @@ import "C"
 import (
     "encoding/json"
     "math"
+    "os"
+    "os/exec"
+    "strings"
     "unsafe"
 )
 
@@ -48,6 +51,20 @@ func payjar_call_v1(data *C.uint8_t, size C.size_t, reply C.payjar_reply_v1, ctx
     case "answer":
         if len(q.Args) == 0 {
             return send(42, 0)
+        }
+    case "payjarAnswer":
+        if len(q.Args) == 0 {
+            executable := os.Getenv("PAYJAR_EXECUTABLE")
+            if executable == "" {
+                return send("PAYJAR_EXECUTABLE is not configured", 1)
+            }
+            cmd := exec.Command(executable, "run", "--bin", "helper")
+            cmd.Stderr = os.Stderr
+            output, err := cmd.Output()
+            if err != nil {
+                return send(err.Error(), 1)
+            }
+            return send(strings.TrimSpace(string(output)), 0)
         }
     case "add":
         if len(q.Args) == 2 {

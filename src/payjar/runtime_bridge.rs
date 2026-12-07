@@ -155,6 +155,9 @@ impl Worker {
         if adapter.language() == "rust" { command.arg("--native-rust"); }
         if matches!(adapter.language(), "c" | "cpp" | "go") { command.arg("--native-local"); }
         if environment_python { command.arg("--environment-python"); }
+        // Full project reverse calls use a distinct CLI process and named
+        // target, never reenter this worker's active evaluator.
+        command.env("PAYJAR_EXECUTABLE", std::env::current_exe().map_err(|e| e.to_string())?);
         let mut child = command.current_dir(project).stdin(Stdio::piped()).stdout(Stdio::piped())
             .stderr(Stdio::inherit()).spawn().map_err(|e| format!(
                 "Cannot start {} runtime ({:?}): {}. Install {} or set {}.",
