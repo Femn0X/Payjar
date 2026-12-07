@@ -29,6 +29,19 @@ jobs:
           sudo apt-get install -y lua5.3 liblua5.3-dev luarocks pkg-config libgtk-3-dev libxkbcommon-dev libwayland-dev
           echo "PAYJAR_LUA=lua5.3" >> "$GITHUB_ENV"
           echo "PAYJAR_TEST_LUA=1" >> "$GITHUB_ENV"
+      - name: Install Ruby and PHP for local bridge tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y ruby php-cli
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Linux'
+        with:
+          go-version: '1.23'
+          cache: false
+      - uses: actions/setup-java@v4
+        if: runner.os == 'Linux'
+        with:
+          distribution: temurin
+          java-version: '17'
       - run: cargo fmt --all
       - run: cargo check --all-targets
       - run: cargo check --no-default-features --lib
@@ -40,3 +53,10 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: cargo build
       - run: python tests/foreign_bridge_e2e.py
+      - name: Ruby and PHP bridge integration
+        if: runner.os == 'Linux'
+        run: python tests/local_bridge_e2e.py
+
+      - name: Compiled language bridge integration
+        if: runner.os == 'Linux'
+        run: python tests/compiled_bridge_e2e.py
