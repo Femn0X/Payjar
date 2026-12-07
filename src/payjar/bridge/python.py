@@ -9,9 +9,10 @@ import traceback
 wire = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
 os.dup2(2, 1)
 sys.stdout = sys.stderr
-native_mode = sys.argv[2:] == ["--native-rust"]
+local_native = sys.argv[2:] == ["--native-local"]
+native_mode = sys.argv[2:] == ["--native-rust"] or local_native
 environment_mode = sys.argv[2:] == ["--environment-python"]
-if sys.argv[2:] not in ([], ["--native-rust"], ["--environment-python"]):
+if sys.argv[2:] not in ([], ["--native-rust"], ["--native-local"], ["--environment-python"]):
     raise ValueError("invalid Python worker mode")
 if not native_mode and not environment_mode:
     # Only the validated, project-managed runtime tree is added. Never add
@@ -73,14 +74,21 @@ class NativeModule:
         import ctypes
         import pathlib
         import re
-        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        pattern = (r"[A-Za-z_][A-Za-z0-9_]*(?:/[A-Za-z_][A-Za-z0-9_]*)*"
+                   if local_native else r"[A-Za-z_][A-Za-z0-9_]*")
+        if not re.fullmatch(pattern, name):
             raise ValueError("invalid native library name")
         root = pathlib.Path(sys.argv[1])
-        filename = (name + ".dll" if sys.platform == "win32" else
-                    "lib" + name + (".dylib" if sys.platform == "darwin" else ".so"))
-        path = root / filename
-        if root.is_symlink() or path.is_symlink() or not path.is_file():
-            raise ValueError("missing or unsafe native library; run pjpm install --approve-build")
+        parts = name.split("/")
+        stem = parts[-1]
+        filename = (stem + ".dll" if sys.platform == "win32" else
+                    "lib" + stem + (".dylib" if sys.platform == "darwin" else ".so"))
+        path = root.joinpath(*parts[:-1], filename)
+        if (root.is_symlink() or path.is_symlink() or not path.is_file()
+                or not path.resolve().is_relative_to(root.resolve())):
+            instruction = ("build the project-local shared library first" if local_native
+                           else "run pjpm install --approve-build")
+            raise ValueError(f"missing or unsafe native library; {instruction}")
         self.library = ctypes.CDLL(str(path.resolve()))
         self.reply_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
         self.invoke = self.library.payjar_call_v1
@@ -119,7 +127,7 @@ class NativeModule:
         return self.methods[name]
 
     def __str__(self):
-        return "<native Rust module>"
+        return "<native ABI module>" if local_native else "<native Rust module>"
 
 native_modules = {}
 

@@ -99,6 +99,24 @@ impl RuntimeAdapter for Php {
     fn source(&self) -> &'static str { include_str!("bridge/php.php") }
 }
 
+struct LocalNative(&'static str);
+impl RuntimeAdapter for LocalNative {
+    fn language(&self) -> &'static str { self.0 }
+    fn executable(&self) -> &'static str { if cfg!(windows) { "python" } else { "python3" } }
+    fn override_env(&self) -> &'static str { "PAYJAR_PYTHON" }
+    fn suffix(&self) -> &'static str { ".py" }
+    fn submodule_separator(&self) -> &'static str { "/" }
+    fn source(&self) -> &'static str { include_str!("bridge/python.py") }
+}
+struct Java;
+impl RuntimeAdapter for Java {
+    fn language(&self) -> &'static str { "java" }
+    fn executable(&self) -> &'static str { "java" }
+    fn override_env(&self) -> &'static str { "PAYJAR_JAVA" }
+    fn suffix(&self) -> &'static str { ".java" }
+    fn source(&self) -> &'static str { include_str!("bridge/java.java") }
+}
+
 struct Worker {
     child: Child,
     input: Option<Sender<String>>,
@@ -129,12 +147,13 @@ impl Worker {
         // Managed Python and native ABI workers do not process site packages.
         // Explicit environment imports retain isolated mode but enable the
         // selected interpreter's site initialization (including its venv).
-        if matches!(adapter.language(), "python" | "rust") {
+        if matches!(adapter.language(), "python" | "rust" | "c" | "cpp" | "go") {
             command.arg("-I");
             if !environment_python { command.arg("-S"); }
         }
         command.arg(&*script).arg(root);
         if adapter.language() == "rust" { command.arg("--native-rust"); }
+        if matches!(adapter.language(), "c" | "cpp" | "go") { command.arg("--native-local"); }
         if environment_python { command.arg("--environment-python"); }
         let mut child = command.current_dir(project).stdin(Stdio::piped()).stdout(Stdio::piped())
             .stderr(Stdio::inherit()).spawn().map_err(|e| format!(
@@ -264,6 +283,10 @@ impl BridgeManager {
             Some(("lua" | "luarocks", name)) => (Some("lua"), name),
             Some(("ruby", name)) => (Some("ruby"), name),
             Some(("php", name)) => (Some("php"), name),
+            Some(("c", name)) => (Some("c"), name),
+            Some(("cpp" | "c++", name)) => (Some("cpp"), name),
+            Some(("go" | "golang", name)) => (Some("go"), name),
+            Some(("java", name)) => (Some("java"), name),
             Some(("registry", name)) => (Some("registry"), name),
             Some(("rust", name)) => (Some("rust"), name),
             Some((other, _)) => return Err(format!("Unknown runtime selector {other}")),
@@ -273,7 +296,7 @@ impl BridgeManager {
             && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
             return Err("Invalid foreign package alias".into());
         }
-        let local_runtime = matches!(selector, Some("ruby" | "php"));
+        let local_runtime = matches!(selector, Some("ruby" | "php" | "c" | "cpp" | "go" | "java"));
         let path = project.join(".pjpm/foreign.json");
         if !local_runtime && (path.is_symlink() || path.parent().is_some_and(Path::is_symlink)) { return Err("Unsafe foreign metadata path".into()); }
         let metadata: Json = if !local_runtime && path.is_file() {
@@ -358,7 +381,7 @@ impl BridgeManager {
         if language == "rust" && (registry_root.is_none() || !suffix.is_empty()) {
             return Err("Native Rust imports require a locked registry package without submodules".into());
         }
-        let adapters: [&dyn RuntimeAdapter; 6] = [&Python, &Node, &Lua, &NativeRust, &Ruby, &Php];
+        let adapters: [&dyn RuntimeAdapter; 10] = [&Python, &Node, &Lua, &NativeRust, &Ruby, &Php, &LocalNative("c"), &LocalNative("cpp"), &LocalNative("go"), &Java];
         let adapter = adapters.into_iter().find(|a| a.language() == language)
             .ok_or_else(|| format!("No runtime adapter for {language}"))?;
         let separator = adapter.submodule_separator();
@@ -501,7 +524,7 @@ fn decode(worker: &Shared, value: Json) -> Result<Value> {
             let id = o["ref"].as_u64().ok_or("Invalid remote handle")?;
             let lease = {
                 let w = worker.borrow();
-                matches!(w.language.as_str(), "python" | "rust" | "ruby" | "php").then(|| Rc::new(RemoteLease {
+                matches!(w.language.as_str(), "python" | "rust" | "ruby" | "php" | "c" | "cpp" | "go" | "java").then(|| Rc::new(RemoteLease {
                     id, pending: w.pending_releases.clone(),
                 }))
             };
