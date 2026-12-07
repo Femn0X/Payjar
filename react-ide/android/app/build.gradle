@@ -4,7 +4,7 @@ android {
     namespace = "com.example.app"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.femnox.payjar"
+        applicationId "com.Femn0X.payjarIde"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
