@@ -1,3 +1,4 @@
+carrgo-features=["edition2024"]
 [package]
 name = "Payjar"
 version = "1.5.1-1"
