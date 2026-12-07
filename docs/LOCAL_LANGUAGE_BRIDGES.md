@@ -1,4 +1,4 @@
-# Project-local Ruby and PHP bridges (experimental)
+# Project-local language bridges (experimental)
 
 Ruby 3+ and 64-bit PHP 8.1+ can run project-local modules in persistent
 foreign worker processes. No gems or Composer packages are downloaded by
@@ -75,3 +75,5 @@ is checked, but this is not a sandbox: trusted modules may load other code,
 access files or start processes. Embedded SDK mode does not allow these
 workers. Do not import untrusted modules. Ordinary print/echo output is
 redirected to stderr; avoid writing directly to the protocol's stdout.
+
+See [compiled language bridges](COMPILED_LANGUAGE_BRIDGES.md) for Go, C, C++ and Java modules and reverse SDK usage.
