@@ -186,6 +186,9 @@ To run an example, declare it as a binary target in a project `config.toml` (the
 
 ## Foreign-language runtime bridge (experimental)
 
+Ruby and PHP project-local modules are also supported through explicit runtime imports.
+See [local language bridges](docs/LOCAL_LANGUAGE_BRIDGES.md) for setup, examples and limitations.
+
 Payjar can import installed Python, Node.js and Lua packages without package-specific
 wrapper code. Native Payjar modules and built-in modules retain import priority.
 

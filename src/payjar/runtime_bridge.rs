@@ -80,6 +80,25 @@ impl RuntimeAdapter for Lua {
     fn source(&self) -> &'static str { include_str!("bridge/lua.lua") }
 }
 
+struct Ruby;
+impl RuntimeAdapter for Ruby {
+    fn language(&self) -> &'static str { "ruby" }
+    fn executable(&self) -> &'static str { "ruby" }
+    fn override_env(&self) -> &'static str { "PAYJAR_RUBY" }
+    fn suffix(&self) -> &'static str { ".rb" }
+    fn submodule_separator(&self) -> &'static str { "/" }
+    fn source(&self) -> &'static str { include_str!("bridge/ruby.rb") }
+}
+struct Php;
+impl RuntimeAdapter for Php {
+    fn language(&self) -> &'static str { "php" }
+    fn executable(&self) -> &'static str { "php" }
+    fn override_env(&self) -> &'static str { "PAYJAR_PHP" }
+    fn suffix(&self) -> &'static str { ".php" }
+    fn submodule_separator(&self) -> &'static str { "/" }
+    fn source(&self) -> &'static str { include_str!("bridge/php.php") }
+}
+
 struct Worker {
     child: Child,
     input: Option<Sender<String>>,
@@ -243,6 +262,8 @@ impl BridgeManager {
             Some(("python" | "pypi", name)) => (Some("python"), name),
             Some(("npm" | "node" | "javascript", name)) => (Some("javascript"), name),
             Some(("lua" | "luarocks", name)) => (Some("lua"), name),
+            Some(("ruby", name)) => (Some("ruby"), name),
+            Some(("php", name)) => (Some("php"), name),
             Some(("registry", name)) => (Some("registry"), name),
             Some(("rust", name)) => (Some("rust"), name),
             Some((other, _)) => return Err(format!("Unknown runtime selector {other}")),
@@ -252,9 +273,10 @@ impl BridgeManager {
             && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
             return Err("Invalid foreign package alias".into());
         }
+        let local_runtime = matches!(selector, Some("ruby" | "php"));
         let path = project.join(".pjpm/foreign.json");
-        if path.is_symlink() || path.parent().is_some_and(Path::is_symlink) { return Err("Unsafe foreign metadata path".into()); }
-        let metadata: Json = if path.is_file() {
+        if !local_runtime && (path.is_symlink() || path.parent().is_some_and(Path::is_symlink)) { return Err("Unsafe foreign metadata path".into()); }
+        let metadata: Json = if !local_runtime && path.is_file() {
             serde_json::from_str(&fs::read_to_string(&path).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("Invalid foreign package metadata: {e}"))?
         } else { json!({}) };
@@ -320,7 +342,9 @@ impl BridgeManager {
             foreign_record.filter(|r| r["language"].as_str() == selector)
         };
         let environment_python = selector == Some("python") && record.is_none();
-        let (language, module, stdlib) = if let Some(record) = record {
+        let (language, module, stdlib) = if local_runtime {
+            (selector.expect("local runtime selector"), base, false)
+        } else if let Some(record) = record {
             (record["language"].as_str().ok_or("Missing package language")?,
              record["module"].as_str().ok_or("Missing package import name")?, false)
         } else if environment_python {
@@ -334,7 +358,7 @@ impl BridgeManager {
         if language == "rust" && (registry_root.is_none() || !suffix.is_empty()) {
             return Err("Native Rust imports require a locked registry package without submodules".into());
         }
-        let adapters: [&dyn RuntimeAdapter; 4] = [&Python, &Node, &Lua, &NativeRust];
+        let adapters: [&dyn RuntimeAdapter; 6] = [&Python, &Node, &Lua, &NativeRust, &Ruby, &Php];
         let adapter = adapters.into_iter().find(|a| a.language() == language)
             .ok_or_else(|| format!("No runtime adapter for {language}"))?;
         let separator = adapter.submodule_separator();
@@ -344,12 +368,16 @@ impl BridgeManager {
             || module.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
             return Err("Invalid foreign module name".into());
         }
-        let root = if environment_python { project.clone() } else {
+        let root = if local_runtime { project.join("foreign").join(language) }
+        else if environment_python { project.clone() } else {
             registry_root.unwrap_or_else(|| project.join(".pjpm/foreign").join(language))
         };
         if !environment_python && (root.is_symlink()
             || root.parent().is_some_and(Path::is_symlink)) {
             return Err("Unsafe foreign runtime directory".into());
+        }
+        if local_runtime && !root.is_dir() {
+            return Err(format!("{base}: missing project runtime directory foreign/{language}"));
         }
         if !stdlib && !environment_python && !root.is_dir() {
             return Err(format!("{base}: missing runtime package cache; run pjpm install"));
@@ -473,7 +501,7 @@ fn decode(worker: &Shared, value: Json) -> Result<Value> {
             let id = o["ref"].as_u64().ok_or("Invalid remote handle")?;
             let lease = {
                 let w = worker.borrow();
-                matches!(w.language.as_str(), "python" | "rust").then(|| Rc::new(RemoteLease {
+                matches!(w.language.as_str(), "python" | "rust" | "ruby" | "php").then(|| Rc::new(RemoteLease {
                     id, pending: w.pending_releases.clone(),
                 }))
             };
