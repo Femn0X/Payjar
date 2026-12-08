@@ -166,6 +166,7 @@ export default function App() {
         <button className="rail-button active" title="Explorer" aria-label="Explorer">▤</button>
         <button className="rail-button" title="Import files" aria-label="Import files" onClick={() => importRef.current?.click()}>＋</button>
         <a className="rail-button rail-link" title="Open GitHub repository" aria-label="Open GitHub repository" href="https://github.com/Femn0X/Payjar" target="_blank" rel="noreferrer">⌘</a>
+        <a className="rail-button rail-link" title="Privacy policy / Datenschutzerklärung" aria-label="Privacy policy / Datenschutzerklärung" href="./datenschutz.html">ⓘ</a>
         <div className="rail-bottom"><span className="connection-dot" /></div>
       </aside>
 

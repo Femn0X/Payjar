@@ -1,5 +1,7 @@
 # PayJar
 
+Project website (GitHub Pages): https://femn0x.github.io/Payjar/ — [privacy policy draft](docs/datenschutz.html).
+
 <div align="center">
   <img src="payjar-logo.png" alt="Payjar logo" width="200" />
 
