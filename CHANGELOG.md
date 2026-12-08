@@ -5,6 +5,40 @@ All notable changes to the PayJar project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
+## [1.5.1-2] - 2026-12-08 (release preparation)
+
+### Added
+
+- **Multilingual projects:** import project-local Ruby, PHP, C, C++, Go and Java modules with explicit runtime-qualified imports (`ruby:`, `php:`, `c:`, `cpp:` / `c++:`, `go:`, and `java:`).
+- Persistent Ruby and PHP workers with remote object handles, function calls, collection operations and exception propagation.
+- C, C++ and Go shared-library imports through the versioned native JSON/C ABI, with a public `payjar_native_bridge.h` header and example modules.
+- Java 17+ worker supporting public constructors, methods, fields and collection operations on compiled project-local classes.
+- Reverse execution through the new C++ RAII, Go cgo and Java JNI SDK bindings, alongside the existing C and Python SDKs.
+- Full CLI-based reverse calls to named Payjar project targets via `PAYJAR_EXECUTABLE`; integration tests cover Payjar → Java/Go → Payjar → C.
+- Explicitly approved native Rust registry packages can export `payjar_call_v1` through an isolated native ABI worker.
+- Android App Bundle build workflow, including opt-in signing using protected environment secrets.
+
+### Changed
+
+- Separate managed Python packages, explicit interpreter-environment imports and locked registry package resolution. Explicit runtime selectors avoid ambiguous package names.
+- Preserve foreign worker isolation, exact signed 64-bit integer transport and explicit approval for native package builds.
+- Extend Linux integration CI to cover Ruby, PHP, C, C++, Go and Java imports, reverse SDK smoke tests and mixed-language project execution.
+- Document runtime setup, native module compilation, SDK ownership rules and cross-language project layouts.
+
+### Fixed
+
+- Release remote Python/native object leases safely, preserving references held by other Payjar values.
+- Recover from failed foreign workers for subsequent imports without silently reusing stale handles.
+- Improve foreign import diagnostics, native ABI error handling and argument/return conversion regression coverage.
+- Correct Android CI paths, SDK command-line tooling setup and Capacitor web runtime preparation.
+
+### Compatibility and limitations
+
+- The new language bridges are experimental. Local modules must be supplied or built explicitly; automatic RubyGems, Composer, Go module and Maven/Gradle installation is not included.
+- Restricted embedded SDKs do not launch native foreign runtimes. Full mixed-language projects use separate CLI processes; runtime object handles and interpreter state are not shared across them.
+- New Go and Java SDK calls use fresh engines and do not yet expose host callbacks. Existing C ABI v1 is unchanged.
+- See [local language bridges](docs/LOCAL_LANGUAGE_BRIDGES.md), [compiled language bridges](docs/COMPILED_LANGUAGE_BRIDGES.md) and [native Rust packages](docs/rust-packages.md).
+
 ## [1.5.1-1] - WIP
 
 - Replace the paid Perch release prerequisite with a mandatory free CodeQL and RustSec security workflow.
