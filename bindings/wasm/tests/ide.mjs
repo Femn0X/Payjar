@@ -19,9 +19,17 @@ try {
   }
   browser = await chromium.launch({headless: true});
   const page = await browser.newPage();
-  // Monaco may use a CDN; runtime tests must not rely on external assets.
-  await page.route('**/*', route => route.request().url().startsWith(url) ? route.continue() : route.abort());
+  // Privacy regression: ordinary Studio use must not contact a third party.
+  const externalRequests = [];
+  await page.context().route('**/*', route => {
+    const target = new URL(route.request().url());
+    if (target.origin === url || target.protocol === 'blob:' || target.protocol === 'data:') return route.continue();
+    externalRequests.push(target.href);
+    return route.abort();
+  });
   await page.goto(url);
+  await page.locator('.monaco-editor').first().waitFor({state:'visible'});
+  await page.locator('.monaco-editor .view-lines').first().waitFor({state:'visible'});
   const run = page.getByRole('button', {name:'Run Code', exact:false});
   const terminal = page.getByRole('log');
   await run.click();
@@ -78,7 +86,18 @@ try {
   await page.locator('button[title="Demo/init.pj"]').waitFor();
   await run.click();
   await terminal.getByText('73', {exact:true}).waitFor();
-  console.log('Production IDE Rust WASM workspace, input, errors, cancellation, recovery and pjpm bundle passed');
+  // Delete every local source file, including the last one, without restoring
+  // the starter workspace on reload. Confirm the bundled policy is available.
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', {name:'Delete local workspace'}).click();
+  await page.waitForFunction(() => localStorage.getItem('payjar-ide-workspace-v1') === '{}');
+  await page.reload();
+  await page.getByText('Create or import a file to start coding.').waitFor();
+  assert.equal(await page.evaluate(() => localStorage.getItem('payjar-ide-workspace-v1')), '{}');
+  await page.getByRole('link', {name:'Privacy policy / Datenschutzerklärung'}).click();
+  await page.getByRole('heading', {name:'Datenschutzerklärung / Privacy policy'}).waitFor();
+  assert.deepEqual(externalRequests, [], 'Studio made third-party requests');
+  console.log('Production IDE runtime, local Monaco, privacy, workspace deletion and pjpm bundle passed');
 } finally {
   if (browser) await browser.close();
   server.kill();

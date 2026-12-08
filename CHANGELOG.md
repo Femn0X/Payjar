@@ -5,6 +5,15 @@ All notable changes to the PayJar project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
+## [Unreleased]
+
+### Privacy
+
+- Bundle Monaco Editor and its workers locally instead of using a CDN.
+- Disable Android automatic backups and exclude app data from Android 12+ device-transfer rules.
+- Add a local-workspace deletion control and update the website/in-app privacy notice. Studio remains account-free, ad-free and without analytics or cloud project storage.
+- Test local editor initialization, third-party network requests, workspace deletion and backup configuration in CI.
+
 ## [1.5.1-2] - 2026-12-08 (release preparation)
 
 ### Added

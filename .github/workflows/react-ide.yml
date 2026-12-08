@@ -4,6 +4,7 @@ on:
     branches: [main, "codex/**"]
     paths:
       - "react-ide/**"
+      - "docs/datenschutz.html"
       - "src/**"
       - "bindings/wasm/**"
       - "Cargo.toml"
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - "react-ide/**"
+      - "docs/datenschutz.html"
       - "src/**"
       - "bindings/wasm/**"
       - "Cargo.toml"
@@ -43,6 +45,8 @@ jobs:
           wasm-bindgen --target web --out-dir bindings/wasm/pkg-web bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
           wasm-bindgen --target nodejs --out-dir bindings/wasm/pkg-node bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
           node bindings/wasm/build-npm.mjs
+      - name: Check privacy configuration
+        run: python3 react-ide/scripts/test-privacy.py
       - name: Build browser IDE
         working-directory: react-ide
         run: |

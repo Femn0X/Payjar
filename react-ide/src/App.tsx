@@ -10,7 +10,7 @@ function loadWorkspace(): WorkspaceFiles {
     const saved = window.localStorage.getItem(STORAGE_KEY)
     if (saved) {
       const parsed = JSON.parse(saved) as WorkspaceFiles
-      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) return parsed
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.values(parsed).every(value => typeof value === 'string')) return parsed
     }
   } catch {
     // Start with the sample project when browser storage is unavailable.
@@ -83,6 +83,19 @@ export default function App() {
       return next
     })
     setNotice('Deleted ' + path)
+  }
+
+  function clearWorkspace() {
+    if (!window.confirm('Delete all local workspace files? Export anything you want to keep first.')) return
+    try {
+      window.localStorage.removeItem(STORAGE_KEY)
+    } catch {
+      setNotice('Could not clear browser storage — clear site/app data in settings')
+      return
+    }
+    setFiles({})
+    setActivePath('')
+    setFilter('')
   }
 
   function downloadFile(path = activePath) {
@@ -197,6 +210,7 @@ export default function App() {
           <div className="footer-title">LOCAL WORKSPACE</div>
           <div className="footer-copy"><span className="connection-dot" /> Autosave enabled</div>
           <p>Your files stay in this browser until you export them.</p>
+          <button type="button" className="clear-workspace-button" onClick={clearWorkspace}>Delete local workspace</button>
         </div>
       </aside>
 
