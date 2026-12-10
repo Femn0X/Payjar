@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement to Payjar or its ecosystem.
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: Search existing issues for similar proposals before submitting.
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Problem or motivation
+      description: What are you trying to accomplish?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed improvement
+      description: Describe the desired behavior and provide a small example if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and tradeoffs
+      description: What other approaches have you considered?
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility or implementation considerations
+      description: Note affected runtimes, tools or existing behavior if known.
