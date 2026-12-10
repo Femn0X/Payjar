@@ -1,7 +1,7 @@
 'use strict';
 const vscode = require('vscode');
 const path = require('node:path');
-const { within, findProjectRoot, commandArgs } = require('./project');
+const { within, findProjectRoot, commandArgs, findExecutable } = require('./project');
 
 async function selectContext() {
     const document = vscode.window.activeTextEditor?.document;
@@ -49,9 +49,10 @@ async function execute(command, named = false) {
         if (target === undefined) return;
     }
     if (command !== 'cli' && !(await saveProject(root))) return;
-    const executable = vscode.workspace.getConfiguration('payjar', folder.uri).get('executable', 'Payjar').trim();
+    const configured = vscode.workspace.getConfiguration('payjar', folder.uri).get('executable', '');
+    const executable = await findExecutable({ configured, start: command === 'cli' ? start : root, boundary: folder.uri.fsPath });
     if (!executable) {
-        vscode.window.showErrorMessage('Set payjar.executable to the installed Payjar or PJC executable.');
+        vscode.window.showErrorMessage('Payjar CLI not found. Run cargo build in the Payjar source checkout, install Payjar/PJC on PATH, or set payjar.executable to a downloaded binary.');
         return;
     }
     const args = commandArgs(command, target);

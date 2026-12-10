@@ -2,7 +2,7 @@
   "name": "payjar-language",
   "displayName": "Payjar (.pj)",
   "description": "Payjar language support and native project commands for Visual Studio Code",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "Femn0X",
   "license": "MIT",
   "engines": {
@@ -45,7 +45,11 @@
         "extensions": [
           ".pj"
         ],
-        "configuration": "./language-config.json"
+        "configuration": "./language-config.json",
+        "icon": {
+          "light": "./icons/payjar.png",
+          "dark": "./icons/payjar.png"
+        }
       }
     ],
     "grammars": [
@@ -107,11 +111,12 @@
       "properties": {
         "payjar.executable": {
           "type": "string",
-          "default": "Payjar",
+          "default": "",
           "scope": "machine",
-          "description": "Path or command name of the installed Payjar CLI (for example PJC). Do not include arguments."
+          "description": "Leave empty to discover a Cargo-built Payjar executable in the trusted workspace, then Payjar/PJC on PATH. Set an absolute executable path or command name to override; do not include arguments."
         }
       }
     }
-  }
+  },
+  "icon": "icons/payjar.png"
 }

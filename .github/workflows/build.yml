@@ -1,4 +1,4 @@
-name: Build Payjar (Windows + macOS)
+name: Build Payjar (Windows + macOS + Linux)
 
 # Build/test on main, PRs and version tags. Tags produce CI artifacts only.
 # GitHub Release publication requires a separate explicit dispatch and review gate.
@@ -122,6 +122,35 @@ jobs:
         run: cargo test --no-run
       - name: Run tests
         run: cargo test -- --nocapture
+
+  # Linux native release archive; tar preserves the executable permission.
+  linux-release:
+    name: Linux x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-x11-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      - name: Verify native CLI and package
+        run: |
+          set -euo pipefail
+          ./target/release/Payjar --version
+          ./target/release/Payjar check
+          mkdir -p dist/Payjar-linux-x86_64
+          install -m 755 target/release/Payjar dist/Payjar-linux-x86_64/Payjar
+          cp README.md LICENSE config.toml dist/Payjar-linux-x86_64/
+          cp -R examples dist/Payjar-linux-x86_64/
+          tar -czf dist/Payjar-linux-x86_64.tar.gz -C dist Payjar-linux-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Payjar-linux-x86_64
+          path: dist/Payjar-linux-x86_64.tar.gz
+          if-no-files-found: error
 
   # ---------------------------------------------------------------------
   # Windows x86_64: build and package the standard 64-bit executable.
@@ -247,7 +276,7 @@ jobs:
   # ---------------------------------------------------------------------
   release:
     name: Publish GitHub Release
-    needs: [windows, windows-arm64, macos, assembly-targets, linux-tests]
+    needs: [windows, windows-arm64, macos, assembly-targets, linux-tests, linux-release]
     if: github.event_name == 'workflow_dispatch' && inputs.publish_release && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -284,6 +313,7 @@ jobs:
             artifacts/Payjar-windows-x86_64/Payjar-windows-x86_64.zip
             artifacts/Payjar-windows-aarch64/Payjar-windows-aarch64.zip
             artifacts/Payjar-macos-universal/Payjar-macos-universal.zip
+            artifacts/Payjar-linux-x86_64/Payjar-linux-x86_64.tar.gz
             sdk-release/payjar-sdk.zip
             sdk-release/SHA256SUMS
           generate_release_notes: true
