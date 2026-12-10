@@ -1,0 +1,30 @@
+name: VS Code extension
+on:
+  push:
+    branches: [main]
+    paths: ['extension/**', '.github/workflows/vscode-extension.yml']
+  pull_request:
+    paths: ['extension/**', '.github/workflows/vscode-extension.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-and-package:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+      - run: node --check extension.js
+      - run: npx --yes @vscode/vsce@3 package --no-dependencies
+      - uses: actions/upload-artifact@v4
+        with:
+          name: payjar-vscode-extension
+          path: extension/*.vsix
+          if-no-files-found: error

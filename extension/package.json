@@ -1,26 +1,117 @@
 {
   "name": "payjar-language",
   "displayName": "Payjar (.pj)",
-  "description": "Syntax highlighting for the Payjar language (.pj files)",
-  "version": "1.0.0",
+  "description": "Payjar language support and native project commands for Visual Studio Code",
+  "version": "1.1.0",
   "publisher": "Femn0X",
-  "engines": { "vscode": "^1.60.0" },
-  "categories": ["Programming Languages"],
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Femn0X/Payjar.git",
+    "directory": "extension"
+  },
+  "homepage": "https://github.com/Femn0X/Payjar/tree/main/extension",
+  "bugs": {
+    "url": "https://github.com/Femn0X/Payjar/issues"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Syntax highlighting is available; native commands require a trusted workspace."
+    },
+    "virtualWorkspaces": false
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
   "contributes": {
     "languages": [
       {
         "id": "payjar",
-        "aliases": ["Payjar", "pj"],
-        "extensions": [".pj"],
-        "configuration": "./language-configuration.json"
+        "aliases": [
+          "Payjar",
+          "pj"
+        ],
+        "extensions": [
+          ".pj"
+        ],
+        "configuration": "./language-config.json"
       }
     ],
     "grammars": [
       {
         "language": "payjar",
         "scopeName": "source.pj",
-        "path": "./syntaxes/payjar.tmLanguage.json"
+        "path": "./payjar.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "payjar.runCode",
+        "title": "Run Project",
+        "category": "Payjar",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "payjar.checkProject",
+        "title": "Check Project",
+        "category": "Payjar",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "payjar.buildProject",
+        "title": "Build Project",
+        "category": "Payjar",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "payjar.testProject",
+        "title": "Test Project",
+        "category": "Payjar",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "payjar.runTarget",
+        "title": "Run Named Binary",
+        "category": "Payjar",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "payjar.repl",
+        "title": "Open REPL",
+        "category": "Payjar",
+        "enablement": "isWorkspaceTrusted"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "payjar.runCode",
+          "when": "editorLangId == payjar && isWorkspaceTrusted",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Payjar",
+      "properties": {
+        "payjar.executable": {
+          "type": "string",
+          "default": "Payjar",
+          "scope": "machine",
+          "description": "Path or command name of the installed Payjar CLI (for example PJC). Do not include arguments."
+        }
+      }
+    }
   }
 }
