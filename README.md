@@ -12,6 +12,8 @@ Project website (GitHub Pages): https://femn0x.github.io/Payjar/ — [privacy po
 
 PayJar is a simple, lightweight interpreter for the **Payjar** programming language. The interpreter core is implemented in **Rust** for improved performance and memory safety. The language is designed to be familiar to Java/JavaScript developers with a minimal syntax, modern features, and a tiny runtime.
 
+The official [VS Code extension](extension/README.md) is maintained in `extension/`. It provides Payjar syntax highlighting and project commands backed by the native CLI.
+
 The repository also contains a React‑based IDE (`react-ide/`) that can be used to edit and run PayJar programs in the browser or as a Tauri desktop application.
 
 ---
