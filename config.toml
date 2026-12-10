@@ -6,7 +6,7 @@ default-run = "hello"
 
 [[bin]]
 name = "hello"
-path = "examples/hello.pj"
+path = "a.pj"
 
 [build]
 backend = "interpreter"

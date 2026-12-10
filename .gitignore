@@ -1,7 +1,7 @@
 # Python / editors
 .venv/
 .pytest_chane/
-Payjsr.egg-info/
+Payjar.egg-info/
 __pycache__/
 *.pyc
 .DS_Store
@@ -15,3 +15,14 @@ module/__pycache__/
 
 # Packages fetched by pjpm (keep pjpm.lock tracked for reproducible installs)
 .pjpm/
+
+# Rust build artifacts
+target/
+
+# WASM build artifacts
+bindings/wasm/pkg-web/
+bindings/wasm/pkg-node/
+bindings/wasm/dist-npm/
+
+# Node.js dependencies
+node_modules/
