@@ -1,20 +1,87 @@
-# PayJar
-
-Project website (GitHub Pages): https://femn0x.github.io/Payjar/ — [privacy policy draft](docs/datenschutz.html).
-
 <div align="center">
-  <img src="payjar-logo.png" alt="Payjar logo" width="200" />
+  <img src="payjar-logo.png" alt="Payjar programming language logo" width="160" />
 
   # Payjar
 
-  **A modern programming language.**
+  **One language. Many runtimes.**
+
+  An experimental, open-source programming language with familiar Java/JavaScript-style syntax, a Rust-powered interpreter and bridges to other language ecosystems.
+
+  [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+  [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
+  [![Status: Experimental](https://img.shields.io/badge/status-experimental-yellow.svg)](#project-status)
+
+  [Website](https://femn0x.github.io/Payjar/) · [Get started](#quick-start) · [Downloads](https://github.com/Femn0X/Payjar/releases) · [Examples](examples/) · [Contribute](CONTRIBUTING.md)
 </div>
 
-PayJar is a simple, lightweight interpreter for the **Payjar** programming language. The interpreter core is implemented in **Rust** for improved performance and memory safety. The language is designed to be familiar to Java/JavaScript developers with a minimal syntax, modern features, and a tiny runtime.
+## Why Payjar?
 
-The official [VS Code extension](extension/README.md) is maintained in `extension/`. It provides Payjar syntax highlighting, file icons and project commands backed by the native CLI. Run `cargo build` in this checkout and the extension automatically finds the executable; alternatively download a prebuilt CLI from [GitHub Releases](https://github.com/Femn0X/Payjar/releases).
+Payjar explores how a small programming language can reuse existing ecosystems instead of rebuilding every library from scratch.
 
-The repository also contains a React‑based IDE (`react-ide/`) that can be used to edit and run PayJar programs in the browser or as a Tauri desktop application.
+- **Familiar syntax:** classes, functions, loops, lists and template strings.
+- **Rust-powered runtime:** a lightweight native interpreter.
+- **Polyglot interoperability:** experimental imports from Python, Node.js and Lua, with additional project-local bridges for Ruby, PHP, C, C++, Go and Java.
+- **Package management:** [PJPM](PJPM.md) manages Payjar packages and supported foreign dependencies.
+- **Developer tools:** [Payjar Studio](react-ide/README.md) (React/Monaco, with a Tauri desktop option) and the [VS Code extension](extension/README.md).
+
+## Hello, Payjar!
+
+```text
+public class main(@self) {
+    println("Hello, Payjar!");
+}
+```
+
+### One program, multiple ecosystems
+
+For example, the native runtime can import Python's standard library:
+
+```text
+import urllib.parse as urls;
+
+public class main(@self) {
+    println(urls.urlparse("https://example.com").hostname);
+}
+```
+
+Expected output: `example.com`. This example requires a compatible Python runtime. See the [foreign-language runtime bridge](#foreign-language-runtime-bridge-experimental) and its limitations before using third-party packages.
+
+## Quick start
+
+Download a suitable prebuilt CLI, if available for your platform, from [GitHub Releases](https://github.com/Femn0X/Payjar/releases), or build from source. For the source build, install Git, the Rust toolchain and Python 3.11+ (needed for project creation and dependency synchronization).
+
+On Linux/macOS, from a terminal:
+
+```bash
+git clone https://github.com/Femn0X/Payjar.git
+cd Payjar
+cargo build --release
+./target/release/Payjar run --bin hello
+```
+
+On Windows, use `target\\release\\Payjar.exe` instead of `./target/release/Payjar`. To create a new project, see [Running Programs](#running-programs).
+
+## Documentation
+
+| Resource | What you'll find |
+| --- | --- |
+| [Language features](#language-features) | Syntax and built-in APIs |
+| [Examples](examples/) | Sample Payjar programs |
+| [PJPM guide](PJPM.md) | Packages and dependencies |
+| [Local language bridges](docs/LOCAL_LANGUAGE_BRIDGES.md) | Project-local integrations |
+| [Compiled language bridges](docs/COMPILED_LANGUAGE_BRIDGES.md) | Native ABI adapters and SDKs |
+| [Payjar Studio](react-ide/README.md) | Browser-based IDE setup |
+| [VS Code extension](extension/README.md) | Editor tooling |
+| [Changelog](CHANGELOG.md) | Version history |
+| [Contributing](CONTRIBUTING.md) | How to help |
+
+## Project status
+
+Payjar is experimental and under active development. APIs, syntax and runtime compatibility may change. Foreign bridges depend on separately installed runtimes and are not a security sandbox; browser execution does not necessarily support native integrations. See the detailed limitations below.
+
+Feedback, reproducible bug reports and small contributions are welcome. If the project interests you, consider [starring the repository](https://github.com/Femn0X/Payjar) to follow its progress.
+
+[Website privacy information](https://femn0x.github.io/Payjar/datenschutz.html).
 
 ---
 
