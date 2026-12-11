@@ -897,6 +897,14 @@ impl Parser {
     }
 
     fn parse_assign(&mut self) -> AstNode {
+        let node = self.parse_assignment();
+        self.eat(TokenType::Semicolon);
+        node
+    }
+
+    // Shared by ordinary semicolon-terminated statements and comma-separated
+    // match arms. The surrounding grammar owns the terminator.
+    fn parse_assignment(&mut self) -> AstNode {
         let name = self.cur().value.clone();
         self.eat(TokenType::Identifier);
         self.eat(TokenType::Equal);
@@ -908,7 +916,6 @@ impl Parser {
             }
         }
 
-        self.eat(TokenType::Semicolon);
         let mut n = AstNode::new(NodeType::Assign);
         n.name = Some(name);
         n.expr = Some(Box::new(val));
@@ -1019,6 +1026,10 @@ impl Parser {
                 arm.body = self.parse_body();
                 self.var_types = outer_types;
                 self.eat(TokenType::RBrace);
+            } else if statement && self.cur().typ == TokenType::Identifier
+                && self.peek(1).typ == TokenType::Equal
+            {
+                arm.body.push(self.parse_assignment());
             } else {
                 arm.expr = Some(Box::new(self.parse_expression()));
             }
@@ -1036,14 +1047,49 @@ impl Parser {
         node
     }
 
-    fn parse_if(&mut self) -> AstNode {
-        self.eat(TokenType::If);
+    fn parse_if_condition_and_body(&mut self) -> (AstNode, Vec<AstNode>) {
         self.eat(TokenType::LParen);
-        let cond = self.parse_expression();
+        let condition = if self.cur().typ == TokenType::Let {
+            self.advance();
+            let name = self.cur().value.clone();
+            self.eat(TokenType::Identifier);
+            self.eat(TokenType::Colon);
+            let var_type = self.parse_type();
+            // Both the Payjar == spelling and Rust-style = are bindings,
+            // not equality operators or truthiness checks.
+            if self.cur().typ == TokenType::EqualEqual {
+                self.advance();
+            } else {
+                self.eat(TokenType::Equal);
+            }
+            let mut binding = AstNode::new(NodeType::IfLet);
+            binding.name = Some(name);
+            binding.var_type = var_type;
+            binding.expr = Some(Box::new(self.parse_expression()));
+            binding
+        } else {
+            self.parse_expression()
+        };
         self.eat(TokenType::RParen);
         self.eat(TokenType::LBrace);
-        let then_body = self.parse_body();
+        let outer_types = if condition.typ == NodeType::IfLet {
+            let outer = self.var_types.clone();
+            self.var_types.insert(condition.name.clone().unwrap(), condition.var_type.clone());
+            Some(outer)
+        } else {
+            None
+        };
+        let body = self.parse_body();
+        if let Some(outer) = outer_types {
+            self.var_types = outer;
+        }
         self.eat(TokenType::RBrace);
+        (condition, body)
+    }
+
+    fn parse_if(&mut self) -> AstNode {
+        self.eat(TokenType::If);
+        let (cond, then_body) = self.parse_if_condition_and_body();
         let mut n = AstNode::new(NodeType::If);
         n.expr = Some(Box::new(cond));
         n.body = then_body;
@@ -1051,12 +1097,7 @@ impl Parser {
             self.advance();
             if self.cur().typ == TokenType::If {
                 self.advance();
-                self.eat(TokenType::LParen);
-                let ei_cond = self.parse_expression();
-                self.eat(TokenType::RParen);
-                self.eat(TokenType::LBrace);
-                let ei_body = self.parse_body();
-                self.eat(TokenType::RBrace);
+                let (ei_cond, ei_body) = self.parse_if_condition_and_body();
                 n.else_if_conds.push(ei_cond);
                 n.else_if_bodies.push(ei_body);
             } else {

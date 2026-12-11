@@ -5,6 +5,9 @@ pub enum NodeType {
     VarDecl, Assign, CompoundAssign, FieldDecl,
     Print, Perror, Return,
     If, While,
+    /// Typed conditional binding, used only as an If condition.
+    /// name: local binding, var_type: required type, expr: subject.
+    IfLet,
     /// A match holds its subject in expr and ordered MatchArm nodes in body.
     Match,
     /// args: literal/enum alternatives (empty for _); left: optional guard;

@@ -57,3 +57,30 @@ fn match_rejects_malformed_and_non_exhaustive_arms() {
         assert_eq!(engine.run_statements(code).unwrap_err().kind, PayjarErrorKind::Parse, "{code}");
     }
 }
+
+#[test]
+fn match_accepts_direct_assignment_arms() {
+    let mut engine = Payjar::new();
+    let result = engine.run_statements(r#"
+        let a:String = "a";
+        let re:Int = -1;
+        match a { "a" => re = 1, _ => re = 0, }
+        println(re);
+        a = "b";
+        match a { "a" => re = 1, _ => re = 0 }
+        println(re);
+        match a { "a" => re = sqrt(-1), _ => re = 7, }
+        println(re);
+    "#).unwrap();
+    assert_eq!(result.stdout, "1\n0\n7\n");
+    for code in [
+        "match 1 { 1 => re = 1 _ => re = 0 }",
+        "let x:Int = match 1 { _ => re = 1 };",
+        "match 1 { _ => re = \"wrong\" }",
+    ] {
+        // Use the same fragment for the declaration so parser type information
+        // is available, even when the SDK creates a fresh parser each run.
+        let source = format!("let re:Int = 0; {code}");
+        assert_eq!(Payjar::new().run_statements(&source).unwrap_err().kind, PayjarErrorKind::Parse, "{code}");
+    }
+}
