@@ -40,6 +40,7 @@ trait RuntimeAdapter {
     fn executable(&self) -> &'static str;
     fn override_env(&self) -> &'static str;
     fn suffix(&self) -> &'static str;
+    fn native_local(&self) -> bool { false }
     fn submodule_separator(&self) -> &'static str { "." }
     fn source(&self) -> &'static str;
 }
@@ -101,6 +102,7 @@ impl RuntimeAdapter for Php {
 
 struct LocalNative(&'static str);
 impl RuntimeAdapter for LocalNative {
+    fn native_local(&self) -> bool { true }
     fn language(&self) -> &'static str { self.0 }
     fn executable(&self) -> &'static str { if cfg!(windows) { "python" } else { "python3" } }
     fn override_env(&self) -> &'static str { "PAYJAR_PYTHON" }
@@ -152,8 +154,8 @@ impl Worker {
             if !environment_python { command.arg("-S"); }
         }
         command.arg(&*script).arg(root);
-        if adapter.language() == "rust" { command.arg("--native-rust"); }
-        if matches!(adapter.language(), "c" | "cpp" | "go") { command.arg("--native-local"); }
+        if adapter.native_local() { command.arg("--native-local"); }
+        else if adapter.language() == "rust" { command.arg("--native-rust"); }
         if environment_python { command.arg("--environment-python"); }
         // Full project reverse calls use a distinct CLI process and named
         // target, never reenter this worker's active evaluator.
@@ -299,7 +301,10 @@ impl BridgeManager {
             && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
             return Err("Invalid foreign package alias".into());
         }
-        let local_runtime = matches!(selector, Some("ruby" | "php" | "c" | "cpp" | "go" | "java"));
+        // Explicit standard-library selectors use project-built adapters, not PJPM.
+        let native_std = matches!(selector, Some("c" | "cpp" | "rust" | "go"))
+            && matches!(name, "std" | "std.math" | "std.string");
+        let local_runtime = native_std || matches!(selector, Some("ruby" | "php" | "c" | "cpp" | "go" | "java"));
         let path = project.join(".pjpm/foreign.json");
         if !local_runtime && (path.is_symlink() || path.parent().is_some_and(Path::is_symlink)) { return Err("Unsafe foreign metadata path".into()); }
         let metadata: Json = if !local_runtime && path.is_file() {
@@ -321,7 +326,7 @@ impl BridgeManager {
                 return Err(format!("{base}: invalid foreign alias metadata; run pjpm install"));
             }
         }
-        let registry_selected = matches!(selector, None | Some("registry" | "rust"));
+        let registry_selected = !local_runtime && matches!(selector, None | Some("registry" | "rust"));
         if registry_selected && lock_path.is_symlink() {
             return Err("Unsafe registry lockfile path".into());
         }
@@ -359,7 +364,7 @@ impl BridgeManager {
                 }
             }
         }
-        if matches!(selector, Some("registry" | "rust")) && registry_record.is_none() {
+        if !local_runtime && matches!(selector, Some("registry" | "rust")) && registry_record.is_none() {
             return Err(format!("{base}: no locked registry runtime; run pjpm add {base} and pjpm install"));
         }
         let record = if registry_selected {
@@ -381,12 +386,17 @@ impl BridgeManager {
         if selector == Some("rust") && language != "rust" {
             return Err(format!("{base}: locked registry package is not native Rust"));
         }
-        if language == "rust" && (registry_root.is_none() || !suffix.is_empty()) {
+        if language == "rust" && !native_std && (registry_root.is_none() || !suffix.is_empty()) {
             return Err("Native Rust imports require a locked registry package without submodules".into());
         }
         let adapters: [&dyn RuntimeAdapter; 10] = [&Python, &Node, &Lua, &NativeRust, &Ruby, &Php, &LocalNative("c"), &LocalNative("cpp"), &LocalNative("go"), &Java];
-        let adapter = adapters.into_iter().find(|a| a.language() == language)
-            .ok_or_else(|| format!("No runtime adapter for {language}"))?;
+        let local_rust = LocalNative("rust");
+        let adapter: &dyn RuntimeAdapter = if native_std && language == "rust" {
+            &local_rust
+        } else {
+            adapters.into_iter().find(|a| a.language() == language)
+                .ok_or_else(|| format!("No runtime adapter for {language}"))?
+        };
         let separator = adapter.submodule_separator();
         let module = if suffix.is_empty() { module.to_string() }
             else { format!("{module}{separator}{}", suffix.replace('.', separator)) };
@@ -424,7 +434,7 @@ impl BridgeManager {
             self.workers.insert(key.clone(), worker);
         }
         let worker = self.workers[&key].clone();
-        let result = worker.borrow_mut().request(json!({"op":"import","module":module,"stdlib":stdlib}));
+        let result = worker.borrow_mut().request(json!({"op":"import","module":module,"stdlib":stdlib,"native_std":native_std}));
         decode(&worker, result?)
     }
 }

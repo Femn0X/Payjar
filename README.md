@@ -70,6 +70,7 @@ On Windows, use `target\\release\\Payjar.exe` instead of `./target/release/Payja
 | [PJPM guide](PJPM.md) | Packages and dependencies |
 | [Local language bridges](docs/LOCAL_LANGUAGE_BRIDGES.md) | Project-local integrations |
 | [Compiled language bridges](docs/COMPILED_LANGUAGE_BRIDGES.md) | Native ABI adapters and SDKs |
+| [Foreign standard libraries](docs/FOREIGN_STDLIB.md) | C, C++, Rust and Go standard-library subsets |
 | [Payjar Studio](react-ide/README.md) | Browser-based IDE setup |
 | [VS Code extension](extension/README.md) | Editor tooling |
 | [Changelog](CHANGELOG.md) | Version history |

@@ -60,3 +60,7 @@ jobs:
       - name: Compiled language bridge integration
         if: runner.os == 'Linux'
         run: python tests/compiled_bridge_e2e.py
+
+      - name: Native foreign standard library integration
+        if: runner.os == 'Linux'
+        run: python tests/foreign_std_e2e.py
