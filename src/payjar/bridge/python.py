@@ -129,6 +129,82 @@ class NativeModule:
     def __str__(self):
         return "<native ABI module>" if local_native else "<native Rust module>"
 
+class NativeStdModule:
+    """Curated typed ABI, separate from arbitrary JSON-dispatch libraries."""
+    def __init__(self, name):
+        import ctypes
+        import pathlib
+
+        if not local_native or name not in ("std", "std/math", "std/string"):
+            raise ValueError("invalid native standard library selector")
+        root = pathlib.Path(sys.argv[1])
+        folder = root / "std"
+        filename = ("payjar_std.dll" if sys.platform == "win32" else
+                    "libpayjar_std" + (".dylib" if sys.platform == "darwin" else ".so"))
+        path = folder / filename
+        if (root.is_symlink() or folder.is_symlink() or path.is_symlink()
+                or not path.is_file() or not path.resolve().is_relative_to(root.resolve())):
+            raise ValueError("missing or unsafe native std library; run foreign_std/build.py explicitly")
+        self._lib = ctypes.CDLL(str(path.resolve()))
+        version = self._lib.pjstd_abi_version
+        version.argtypes = []
+        version.restype = ctypes.c_uint32
+        if version() != 1:
+            raise ValueError("unsupported native standard library ABI")
+        self._methods = {}
+        if name in ("std", "std/math"):
+            for method in ("sqrt", "sin", "cos", "tan", "floor", "ceil", "abs", "log", "exp"):
+                self._bind_math(method, 1)
+            for method in ("pow", "hypot"):
+                self._bind_math(method, 2)
+        if name in ("std", "std/string"):
+            self._bind_string("byteLen", "byte_len", 1, ctypes.c_size_t)
+            self._bind_string("compare", "compare", 2, ctypes.c_int32)
+            self._bind_string("indexOf", "find", 2, ctypes.c_int64)
+            self._bind_string("startsWith", "starts_with", 2, ctypes.c_int32, bool)
+            self._bind_string("endsWith", "ends_with", 2, ctypes.c_int32, bool)
+            self._methods["contains"] = lambda a, b: self._methods["indexOf"](a, b) >= 0
+
+    def _bind_math(self, name, count):
+        import ctypes
+        fn = getattr(self._lib, "pjstd_" + name)
+        fn.argtypes = [ctypes.c_double] * count
+        fn.restype = ctypes.c_double
+
+        def call(*args):
+            if len(args) != count or any(type(a) not in (int, float) for a in args):
+                raise TypeError(f"{name} expects {count} numeric argument(s)")
+            values = [float(a) for a in args]
+            if not all(math.isfinite(a) for a in values):
+                raise ValueError("nonfinite math argument")
+            result = fn(*values)
+            if not math.isfinite(result):
+                raise ValueError(f"{name}: result is outside finite float range")
+            return result
+        self._methods[name] = call
+
+    def _bind_string(self, name, symbol, count, restype, convert=lambda x: x):
+        import ctypes
+        fn = getattr(self._lib, "pjstd_" + symbol)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t] * count
+        fn.restype = restype
+
+        def call(*args):
+            if len(args) != count or any(type(a) is not str for a in args):
+                raise TypeError(f"{name} expects {count} string argument(s)")
+            data = [a.encode("utf-8") for a in args]
+            flat = [item for value in data for item in (value, len(value))]
+            return convert(fn(*flat))
+        self._methods[name] = call
+
+    def __getattr__(self, name):
+        if name not in self._methods:
+            raise AttributeError(f"unknown native std method: {name}")
+        return self._methods[name]
+
+    def __str__(self):
+        return "<native standard library module>"
+
 native_modules = {}
 
 def execute(q):
@@ -138,9 +214,11 @@ def execute(q):
         if native_mode:
             if q.get("stdlib"):
                 raise ValueError("native standard library import is not supported")
-            if name not in native_modules:
-                native_modules[name] = NativeModule(name)
-            return encode(native_modules[name])
+            is_std = q.get("native_std", False)
+            key = (name, is_std)
+            if key not in native_modules:
+                native_modules[key] = NativeStdModule(name) if is_std else NativeModule(name)
+            return encode(native_modules[key])
         if q.get("stdlib") and name.split(".")[0] not in sys.stdlib_module_names:
             raise ModuleNotFoundError(f"{name}: install with pjpm add first")
         try:
