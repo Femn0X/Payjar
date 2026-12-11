@@ -63,6 +63,11 @@ try {
   await terminal.getByText('small', {exact:true}).waitFor();
   await terminal.getByText('matched', {exact:true}).waitFor();
 
+  await workspace({'main.pj':'public class main(@self) { let a:String = "a"; let re:Int = -1; match a { "a" => re = 1, _ => re = 0, } println(re); a = "b"; match a { "a" => re = 1, _ => re = 0 } println(re); }'});
+  await run.click();
+  await terminal.getByText('1', {exact:true}).waitFor();
+  await terminal.getByText('0', {exact:true}).waitFor();
+
   // An empty, valid loop runs until the real worker is terminated.
   await workspace({'main.pj':'public class main(@self) { while (1) {} }'});
   await run.click();

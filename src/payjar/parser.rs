@@ -897,6 +897,14 @@ impl Parser {
     }
 
     fn parse_assign(&mut self) -> AstNode {
+        let node = self.parse_assignment();
+        self.eat(TokenType::Semicolon);
+        node
+    }
+
+    // Shared by ordinary semicolon-terminated statements and comma-separated
+    // match arms. The surrounding grammar owns the terminator.
+    fn parse_assignment(&mut self) -> AstNode {
         let name = self.cur().value.clone();
         self.eat(TokenType::Identifier);
         self.eat(TokenType::Equal);
@@ -908,7 +916,6 @@ impl Parser {
             }
         }
 
-        self.eat(TokenType::Semicolon);
         let mut n = AstNode::new(NodeType::Assign);
         n.name = Some(name);
         n.expr = Some(Box::new(val));
@@ -1019,6 +1026,10 @@ impl Parser {
                 arm.body = self.parse_body();
                 self.var_types = outer_types;
                 self.eat(TokenType::RBrace);
+            } else if statement && self.cur().typ == TokenType::Identifier
+                && self.peek(1).typ == TokenType::Equal
+            {
+                arm.body.push(self.parse_assignment());
             } else {
                 arm.expr = Some(Box::new(self.parse_expression()));
             }

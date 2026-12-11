@@ -129,8 +129,10 @@ variants (`Color.RED`), alternatives with `|`, optional `if` guards and the
 wildcard `_`. Comparisons are type-aware (integers and floats are distinct;
 boolean literals follow Payjar's existing integer representation). A final
 unguarded wildcard is required. Expression arms are comma-separated; the final
-comma is optional. Standalone matches also accept statement blocks with optional
-commas, and propagate return/break/continue normally. Blocks are scoped.
+comma is optional. Standalone matches also accept direct variable assignments
+(`"a" => re = 1, _ => re = 0`) without braces or semicolons. Assignments
+use comma separators and do not produce a value. Statement blocks accept
+optional commas and propagate return/break/continue normally. Blocks are scoped.
 Value-returning block expressions, binding/destructuring patterns, ranges and
 the experimental integer assembly backend are not supported by this initial
 implementation.
