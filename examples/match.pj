@@ -1,0 +1,14 @@
+public class main(@self) {
+    let number:Int = 3;
+    let label:String = match number {
+        0 => "zero",
+        1 | 2 | 3 => "small",
+        _ if number > 10 => "large",
+        _ => "other",
+    };
+    println(label);
+    match number {
+        3 => { println("three"); }
+        _ => { println("something else"); }
+    }
+}

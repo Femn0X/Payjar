@@ -57,6 +57,12 @@ try {
   await run.click();
   await terminal.getByText('3', {exact:true}).waitFor();
 
+  // Match must work in the production WASM IDE, not just syntax highlighting.
+  await workspace({'main.pj':'public class main(@self) { let x:Int = 2; let label:String = match x { 0 => "zero", 1 | 2 => "small", _ => "other", }; println(label); match x { 2 => { println("matched"); } _ => {} } }'});
+  await run.click();
+  await terminal.getByText('small', {exact:true}).waitFor();
+  await terminal.getByText('matched', {exact:true}).waitFor();
+
   // An empty, valid loop runs until the real worker is terminated.
   await workspace({'main.pj':'public class main(@self) { while (1) {} }'});
   await run.click();

@@ -166,7 +166,7 @@
       "patterns": [
         {
           "name": "keyword.control.pj",
-          "match": "\\b(if|else|while|for|in|return|break|continue|try|except|finally|throw|await|pass)\\b"
+          "match": "\\b(if|match|else|while|for|in|return|break|continue|try|except|finally|throw|await|pass)\\b"
         },
         {
           "name": "keyword.declaration.pj",
@@ -222,7 +222,7 @@
       "patterns": [
         {
           "name": "keyword.operator.arrow.pj",
-          "match": "->"
+          "match": "->|=>"
         },
         {
           "name": "keyword.operator.comparison.pj",
@@ -238,7 +238,7 @@
         },
         {
           "name": "keyword.operator.pj",
-          "match": "(\\^|\\|\\||&&|!|@|\\?)"
+          "match": "(\\^|\\|\\||\\||&&|!|@|\\?)"
         }
       ]
     },

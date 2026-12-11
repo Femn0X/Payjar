@@ -133,6 +133,7 @@ impl<'a> Lexer<'a> {
                 "readf"     => TokenType::Readf,
                 "return"    => TokenType::Return,
                 "if"        => TokenType::If,
+                "match"     => TokenType::Match,
                 "else"      => TokenType::Else,
                 "while"     => TokenType::While,
                 "for"       => TokenType::For,
@@ -311,6 +312,7 @@ impl<'a> Lexer<'a> {
             }
             b'=' => {
                 if self.cur() == b'=' { self.advance(); Token::new(TokenType::EqualEqual, "==") }
+                else if self.cur() == b'>' { self.advance(); Token::new(TokenType::FatArrow, "=>") }
                 else { Token::new(TokenType::Equal, "=") }
             }
             b'!' => {

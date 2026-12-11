@@ -101,6 +101,40 @@ The language is intentionally small but expressive enough to build non‑trivial
 
 ---
 
+### Rust-style match
+
+Use `match` to select the first matching arm. The subject is evaluated once,
+and only the chosen arm runs. Expression arms produce a value:
+
+```payjar
+public class main(@self) {
+    let score:Int = 2;
+    let label:String = match score {
+        0 => "zero",
+        1 | 2 => "small",
+        _ if score > 10 => "large",
+        _ => "other",
+    };
+    println(label);
+
+    match score {
+        2 => { println("two"); }
+        _ => { println("different"); }
+    }
+}
+```
+
+Patterns support integer, floating-point and string literals, qualified enum
+variants (`Color.RED`), alternatives with `|`, optional `if` guards and the
+wildcard `_`. Comparisons are type-aware (integers and floats are distinct;
+boolean literals follow Payjar's existing integer representation). A final
+unguarded wildcard is required. Expression arms are comma-separated; the final
+comma is optional. Standalone matches also accept statement blocks with optional
+commas, and propagate return/break/continue normally. Blocks are scoped.
+Value-returning block expressions, binding/destructuring patterns, ranges and
+the experimental integer assembly backend are not supported by this initial
+implementation.
+
 ## Built‑in Functions
 
 | Function | Description |
