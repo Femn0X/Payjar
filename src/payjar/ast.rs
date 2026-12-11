@@ -5,6 +5,11 @@ pub enum NodeType {
     VarDecl, Assign, CompoundAssign, FieldDecl,
     Print, Perror, Return,
     If, While,
+    /// A match holds its subject in expr and ordered MatchArm nodes in body.
+    Match,
+    /// args: literal/enum alternatives (empty for _); left: optional guard;
+    /// expr: result expression, or body: statement block.
+    MatchArm,
     FuncCall, MemberAccess, MemberAssign,
     NewExpr, ObjectCreation,
     BinaryOp, UnaryOp, LogicalOp, Index, IndexAssign,

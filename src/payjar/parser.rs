@@ -395,6 +395,7 @@ impl Parser {
         let cur_val = self.cur().value.clone();
 
         match cur_typ {
+            TokenType::Match => self.parse_match(false),
             TokenType::Number => {
                 let mut n = AstNode::new(NodeType::Int);
                 n.int_val = cur_val.parse().unwrap_or_else(|_| super::sdk::fail(format!("Integer literal out of range: {cur_val}")));
@@ -858,7 +859,9 @@ impl Parser {
 
         let declared_depth = var_type.chars().filter(|&c| c == '*').count();
         let is_dict_node = val.typ == NodeType::Dict;
-        if var_type == "Array" && !is_dict_node && matches!(val.typ, NodeType::Array | NodeType::Generic) {
+        if val.typ == NodeType::Match {
+            // The chosen arm is evaluated at runtime, like other dynamic expressions.
+        } else if var_type == "Array" && !is_dict_node && matches!(val.typ, NodeType::Array | NodeType::Generic) {
             // plain Array — ok
         } else if var_type == "Array" && !is_dict_node && !matches!(val.typ, NodeType::Array | NodeType::Generic) {
             super::sdk::fail(format!("TypeError: '{}' declared as 'Array' but assigned a non-collection", name));
@@ -941,6 +944,96 @@ impl Parser {
         let mut n = AstNode::new(NodeType::Return);
         n.expr = Some(Box::new(e));
         n
+    }
+
+    // Match patterns deliberately use a small grammar rather than general
+    // expressions: a single literal or a qualified enum variant.
+    fn parse_match_pattern(&mut self) -> AstNode {
+        let negative = self.cur().typ == TokenType::Minus;
+        if negative { self.advance(); }
+        let token = self.cur().clone();
+        match token.typ {
+            TokenType::Number => {
+                self.advance();
+                let mut pattern = AstNode::new(NodeType::Int);
+                let text = if negative { format!("-{}", token.value) } else { token.value };
+                pattern.int_val = text.parse().unwrap_or_else(|_| super::sdk::fail(format!("Integer match pattern out of range: {text}")));
+                pattern
+            }
+            TokenType::FloatLiteral => {
+                self.advance();
+                let mut pattern = AstNode::new(NodeType::Float);
+                let value: f64 = token.value.parse().unwrap_or_else(|_| super::sdk::fail("Invalid float match pattern".into()));
+                pattern.fval = if negative { -value } else { value };
+                pattern
+            }
+            TokenType::StringLiteral if !negative => self.parse_primary(),
+            TokenType::Identifier if !negative => {
+                self.advance();
+                self.eat(TokenType::Dot);
+                let variant = self.cur().value.clone();
+                self.eat(TokenType::Identifier);
+                let mut object = AstNode::new(NodeType::VarAccess);
+                object.name = Some(token.value);
+                let mut pattern = AstNode::new(NodeType::MemberAccess);
+                pattern.object = Some(Box::new(object));
+                pattern.name = Some(variant);
+                pattern
+            }
+            _ => super::sdk::fail("Syntax Error: expected a literal, enum variant or '_' in match pattern".into()),
+        }
+    }
+
+    fn parse_match(&mut self, statement: bool) -> AstNode {
+        let _depth = super::sdk::enter_depth();
+        self.eat(TokenType::Match);
+        let mut node = AstNode::new(NodeType::Match);
+        node.expr = Some(Box::new(self.parse_expression()));
+        self.eat(TokenType::LBrace);
+        let mut exhaustive = false;
+        while self.cur().typ != TokenType::RBrace {
+            if exhaustive {
+                super::sdk::fail("Syntax Error: unconditional '_' match arm must be last".into());
+            }
+            let mut arm = AstNode::new(NodeType::MatchArm);
+            if self.cur().typ == TokenType::Identifier && self.cur().value == "_" {
+                self.advance();
+            } else {
+                arm.args.push(self.parse_match_pattern());
+                while self.cur().typ == TokenType::Line {
+                    self.advance();
+                    arm.args.push(self.parse_match_pattern());
+                }
+            }
+            if self.cur().typ == TokenType::If {
+                self.advance();
+                arm.left = Some(Box::new(self.parse_expression()));
+            }
+            exhaustive = arm.args.is_empty() && arm.left.is_none();
+            self.eat(TokenType::FatArrow);
+            let block = statement && self.cur().typ == TokenType::LBrace;
+            if block {
+                self.advance();
+                // Keep parser-side variable information local to the arm.
+                let outer_types = self.var_types.clone();
+                arm.body = self.parse_body();
+                self.var_types = outer_types;
+                self.eat(TokenType::RBrace);
+            } else {
+                arm.expr = Some(Box::new(self.parse_expression()));
+            }
+            node.body.push(arm);
+            if self.cur().typ == TokenType::Comma {
+                self.advance();
+            } else if !block && self.cur().typ != TokenType::RBrace {
+                self.eat(TokenType::Comma);
+            }
+        }
+        self.eat(TokenType::RBrace);
+        if !exhaustive {
+            super::sdk::fail("Syntax Error: match requires a final unconditional '_' arm".into());
+        }
+        node
     }
 
     fn parse_if(&mut self) -> AstNode {
@@ -1142,6 +1235,11 @@ impl Parser {
                 super::sdk::fail(format!("Syntax Error: class declarations must start with 'public' or 'private', got bare 'class'"));
             }
             TokenType::If => self.parse_if(),
+            TokenType::Match => {
+                let node = self.parse_match(true);
+                if self.cur().typ == TokenType::Semicolon { self.advance(); }
+                node
+            }
             TokenType::While => self.parse_while(),
             TokenType::For => self.parse_for(),
             TokenType::Return => self.parse_return_stmt(),

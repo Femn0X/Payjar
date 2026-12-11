@@ -51,6 +51,12 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
 
         NodeType::Index => eval_index(env, node, self_obj),
 
+        NodeType::Match => {
+            let arm = select_match_arm(env, node, self_obj.clone());
+            let result = arm.expr.as_deref().unwrap_or_else(|| runtime_error("Runtime Error: match expression requires a value".into()));
+            eval(env, result, self_obj)
+        }
+
         NodeType::BinaryOp => eval_binary(env, node, self_obj),
 
         NodeType::UnaryOp => eval_unary(env, node, self_obj),
@@ -98,6 +104,43 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
         NodeType::FuncDef | NodeType::ClassDef => Value::Null,
         _ => Value::Null,
     }
+}
+
+/// Evaluate the subject once, then test alternatives and guards in source order.
+/// Only the selected arm is executed. Pattern comparison is type-aware rather
+/// than using the coercing arithmetic equality operator.
+pub(super) fn select_match_arm<'a>(
+    env: &mut Env,
+    node: &'a AstNode,
+    self_obj: Option<Rc<RefCell<PJObject>>>,
+) -> &'a AstNode {
+    let subject = eval(env, node.expr.as_deref().unwrap(), self_obj.clone());
+    for arm in &node.body {
+        sdk::tick();
+        let matched = arm.args.is_empty() || arm.args.iter().any(|pattern| {
+            sdk::tick();
+            if pattern.typ == NodeType::MemberAccess {
+                let name = pattern.object.as_deref().unwrap().name.as_deref().unwrap();
+                let variant = pattern.name.as_deref().unwrap();
+                if !env.enums.get(name).is_some_and(|variants| variants.iter().any(|v| v == variant)) {
+                    runtime_error(format!("Runtime Error: unknown enum match pattern {name}.{variant}"));
+                }
+            }
+            let value = eval(env, pattern, self_obj.clone());
+            match (&subject, &value) {
+                (Value::Int(a), Value::Int(b)) => a == b,
+                (Value::Bool(a), Value::Int(b)) => i64::from(*a as u8) == *b,
+                (Value::Float(a), Value::Float(b)) => a == b,
+                (Value::Str(a), Value::Str(b)) => a == b,
+                (Value::Enum(a, av), Value::Enum(b, bv)) => a == b && av == bv,
+                _ => false,
+            }
+        });
+        if matched && arm.left.as_deref().map_or(true, |guard| eval(env, guard, self_obj.clone()).truthy()) {
+            return arm;
+        }
+    }
+    runtime_error("Runtime Error: no matching arm".into())
 }
 
 fn eval_index(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>>>) -> Value {

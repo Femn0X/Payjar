@@ -53,7 +53,7 @@ use std::rc::Rc;
 pub enum TokenType {
     Import, Public, Private, Class, Enum, Main, Self_, InnerSelf,
     Def, Print, Perror, Let, Const, New,
-    Readln, Readi, Readf, Return, If, Else, While, For, In, Range,
+    Readln, Readi, Readf, Return, If, Match, Else, While, For, In, Range,
     Package,Continue,Break,
     Async, Await,
     Try, Except, Finally, Throw,
@@ -69,7 +69,7 @@ pub enum TokenType {
     Semicolon, Comma, Dot, Colon, At, As,
     Eof,
     Int, Float, Null, Str, Array,
-    PlusPlus, MinusMinus, Arrow,
+    PlusPlus, MinusMinus, Arrow, FatArrow,
 }
 
 #[derive(Debug, Clone)]
@@ -822,6 +822,18 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
         NodeType::Throw => {
             let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
             runtime_error(v.to_string_repr())
+        }
+        NodeType::Match => {
+            let arm = evaluator::select_match_arm(env, node, self_obj.clone());
+            if let Some(result) = arm.expr.as_deref() {
+                eval(env, result, self_obj);
+                Signal::None
+            } else {
+                match run_scoped_block(env, &arm.body, self_obj, None) {
+                    Ok(signal) => signal,
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
+            }
         }
         NodeType::If => {
             let cond = eval(env, node.expr.as_ref().unwrap(), self_obj.clone());
