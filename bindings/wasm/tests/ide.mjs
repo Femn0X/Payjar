@@ -68,6 +68,17 @@ try {
   await terminal.getByText('1', {exact:true}).waitFor();
   await terminal.getByText('0', {exact:true}).waitFor();
 
+  // Typed match initializers and conditional bindings use the shared WASM runtime.
+  await workspace({'main.pj':'public class main(@self) { let re:Int = match 2 { 2 => 0, _ => 9 }; if (let x:Int == re) { println(x); } else { println("wrong"); } if (let text:String = re) { println("wrong"); } else if (let number:Int = re) { println("typed match"); } }'});
+  await run.click();
+  await terminal.getByText('0', {exact:true}).waitFor();
+  await terminal.getByText('typed match', {exact:true}).waitFor();
+
+  await workspace({'main.pj':'public class main(@self) { let re:Int = match 1 { _ => "wrong" }; }'});
+  await run.click();
+  await terminal.getByText('Execution failed', {exact:true}).waitFor();
+  assert.match(await terminal.innerText(), /match result does not match declared type/);
+
   // An empty, valid loop runs until the real worker is terminated.
   await workspace({'main.pj':'public class main(@self) { while (1) {} }'});
   await run.click();

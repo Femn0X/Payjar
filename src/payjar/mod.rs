@@ -774,6 +774,77 @@ fn run_scoped_block(
     result
 }
 
+// Match declared types without coercion. Typed list patterns check all elements
+// recursively; the interpreter's existing depth and step limits apply.
+fn value_matches_declared_type(value: &Value, expected: &str) -> bool {
+    let _depth = sdk::enter_depth();
+    sdk::tick();
+    if let Some(element_type) = expected.strip_suffix('*') {
+        return match value {
+            Value::List(items) => items.borrow().iter().all(|item| value_matches_declared_type(item, element_type)),
+            _ => false,
+        };
+    }
+    match expected {
+        "Any" => true,
+        "Int" => matches!(value, Value::Int(_)),
+        "Float" => matches!(value, Value::Float(_)),
+        "Str" | "String" => matches!(value, Value::Str(_)),
+        "Bool" => matches!(value, Value::Bool(_) | Value::Int(0) | Value::Int(1)),
+        "Null" => matches!(value, Value::Null),
+        "Complex" => matches!(value, Value::Comp(_)),
+        "Array" => matches!(value, Value::List(_) | Value::Map(_)),
+        "Task" => matches!(value, Value::Task(_)),
+        name => match value {
+            Value::Enum(enum_name, _) => enum_name == name,
+            Value::Object(object) => object.borrow().class_name == name,
+            _ => false,
+        },
+    }
+}
+
+// None means the condition failed; Some(None) means an ordinary if matched;
+// Some(Some(...)) means a typed conditional binding matched.
+fn evaluate_if_condition<'a>(
+    env: &mut Env,
+    condition: &'a AstNode,
+    self_obj: Option<Rc<RefCell<PJObject>>>,
+) -> Option<Option<(&'a str, Value)>> {
+    if condition.typ == NodeType::IfLet {
+        let value = eval(env, condition.expr.as_deref().unwrap(), self_obj);
+        if value_matches_declared_type(&value, &condition.var_type) {
+            Some(Some((condition.name.as_deref().unwrap(), value)))
+        } else {
+            None
+        }
+    } else if eval(env, condition, self_obj).truthy() {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+// Preserve existing unscoped ordinary if behavior, but create and restore
+// a lexical scope for an if-let binding even when the branch throws/returns.
+fn run_if_branch(
+    env: &mut Env,
+    body: &[AstNode],
+    self_obj: Option<Rc<RefCell<PJObject>>>,
+    binding: Option<(&str, Value)>,
+) -> Signal {
+    if binding.is_some() {
+        return match run_scoped_block(env, body, self_obj, binding) {
+            Ok(signal) => signal,
+            Err(payload) => std::panic::resume_unwind(payload),
+        };
+    }
+    for stmt in body {
+        let signal = visit_stmt(env, stmt, self_obj.clone());
+        if !matches!(signal, Signal::None) { return signal; }
+    }
+    Signal::None
+}
+
 // ============================================================
 // STATEMENT VISITOR
 // ============================================================
@@ -793,7 +864,11 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
             Signal::None
         }
         NodeType::VarDecl => {
-            let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
+            let initializer = node.expr.as_ref().unwrap();
+            let v = eval(env, initializer, self_obj);
+            if initializer.typ == NodeType::Match && !value_matches_declared_type(&v, &node.var_type) {
+                runtime_error(format!("TypeError: match result does not match declared type '{}' for '{}'", node.var_type, node.name.as_deref().unwrap()));
+            }
             Scope::set_declare(&env.scope, node.name.as_deref().unwrap(), v, node.is_const());
             Signal::None
         }
@@ -836,39 +911,15 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
             }
         }
         NodeType::If => {
-            let cond = eval(env, node.expr.as_ref().unwrap(), self_obj.clone());
-            if cond.truthy() {
-                for stmt in &node.body {
-                    match visit_stmt(env, stmt, self_obj.clone()) {
-                        Signal::None => {}
-                        s => return s,
-                    }
-                }
-            } else {
-                let mut handled = false;
-                for (ei, ec) in node.else_if_conds.iter().enumerate() {
-                    let ecv = eval(env, ec, self_obj.clone());
-                    if ecv.truthy() {
-                        for stmt in &node.else_if_bodies[ei] {
-                            match visit_stmt(env, stmt, self_obj.clone()) {
-                                Signal::None => {}
-                                s => return s,
-                            }
-                        }
-                        handled = true;
-                        break;
-                    }
-                }
-                if !handled {
-                    for stmt in &node.else_body {
-                        match visit_stmt(env, stmt, self_obj.clone()) {
-                            Signal::None => {}
-                            s => return s,
-                        }
-                    }
+            if let Some(binding) = evaluate_if_condition(env, node.expr.as_deref().unwrap(), self_obj.clone()) {
+                return run_if_branch(env, &node.body, self_obj, binding);
+            }
+            for (condition, body) in node.else_if_conds.iter().zip(&node.else_if_bodies) {
+                if let Some(binding) = evaluate_if_condition(env, condition, self_obj.clone()) {
+                    return run_if_branch(env, body, self_obj, binding);
                 }
             }
-            Signal::None
+            run_if_branch(env, &node.else_body, self_obj, None)
         }
         NodeType::While => {
             let outer = Rc::clone(&env.scope);

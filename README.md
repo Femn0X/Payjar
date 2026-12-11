@@ -137,6 +137,37 @@ Value-returning block expressions, binding/destructuring patterns, ranges and
 the experimental integer assembly backend are not supported by this initial
 implementation.
 
+### Typed match results and conditional bindings
+
+A match initializer can be stored in a typed variable or constant. The
+selected result must match the declared type; a mismatch is a runtime type
+error. Other arms are not evaluated.
+
+```payjar
+let re:Int = match 2 {
+    1 => 10,
+    2 => 20,
+    _ => 0,
+};
+
+if (let x:Int == re) {
+    println(x);
+}
+```
+
+`if (let x:Type == expression)` evaluates the expression once and enters the
+branch only if its runtime value has the requested type. The Rust-style
+single-equals spelling (`if (let x:Type = expression)`) is also supported.
+Neither spelling is an equality or truthiness test: zero is a valid Int.
+The binding exists only inside the successful branch, can shadow an outer
+variable, and is also supported in `else if` conditions. A failed type match
+falls through to the next branch. The supported types include primitive
+types, `Any`, `Array`, typed lists (e.g. `Int*`), named classes and enum types.
+An empty list satisfies any typed-list element constraint. Payjar represents
+boolean literals as integers (0/1) and the existing lowercase `null` literal
+as integer zero; `Null` matches an actual runtime null value, not integer zero.
+The experimental integer assembly backend does not support conditional bindings.
+
 ## Built‑in Functions
 
 | Function | Description |
