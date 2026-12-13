@@ -299,10 +299,16 @@ path = "main.pj"
 
 [build]
 backend = "interpreter"
-
-[profile.dev]
 debug = false
 ```
+
+Set `[build].debug = true` to print lexer tokens, import diagnostics and parse
+status when running programs with `PJC run` or `PJC test`. Debugging is off by
+default. An explicit build setting applies to both dev and release runs and
+takes precedence over `[profile.dev].debug` or `[profile.release].debug`.
+Omit `build.debug` to use those existing per-profile settings instead.
+Debug output can include source literals; avoid enabling it for sensitive code.
+This does not add native debug symbols or change portable build bundles.
 
 Use `PJC run --bin app` to select a named binary, `PJC check` to parse configured
 targets, and `PJC cli` to use the standalone REPL. `PJC run` synchronizes declared

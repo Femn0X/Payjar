@@ -728,7 +728,7 @@ language = "{language}"
         manifest += f'[lib]\nname = {json.dumps(name)}\npath = "{entry}"\n'
     else:
         manifest += f'[[bin]]\nname = {json.dumps(name)}\npath = "{entry}"\n'
-    manifest += '\n[dependencies]\n\n[build]\nbackend = "interpreter"\n\n[profile.dev]\ndebug = false\n\n[profile.release]\ndebug = false\n'
+    manifest += '\n[dependencies]\n\n[build]\nbackend = "interpreter"\n# debug = true  # Enable interpreter diagnostics for all profiles.\n\n[profile.dev]\ndebug = false\n\n[profile.release]\ndebug = false\n'
     return manifest, entry, source
 
 
