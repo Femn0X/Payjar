@@ -102,6 +102,32 @@ The language is intentionally small but expressive enough to build non‑trivial
 
 ---
 
+### Generic classes
+
+```payjar
+public class Box<T> {
+    private Val:T;
+    public func init(value:T) -> Null { self.Val = value; }
+    public func get() -> T { return self.Val; }
+}
+
+public class main(@self) {
+    let box:Box<Int> = new Box<Int>(42);
+    println(box.get());
+}
+```
+
+Generic classes accept explicit type arguments (including multiple parameters).
+Their legacy `(@self)` header is optional, and fields may omit `let`.
+Type arguments specialize instance fields; initialized fields and field
+assignments are checked at runtime. Uninitialized fields start as runtime null.
+Parameterized variable declarations, ordinary assignments with a known
+parameterized type, and conditional bindings check the instance's type
+arguments. Like existing Payjar functions, method parameter and return
+annotations are not a full static type checker. Type argument inference,
+generic functions, bounds, and constructing type parameters inside a method
+are not supported.
+
 ### Rust-style match
 
 Use `match` to select the first matching arm. The subject is evaluated once,
@@ -132,7 +158,14 @@ boolean literals follow Payjar's existing integer representation). A final
 unguarded wildcard is required. Expression arms are comma-separated; the final
 comma is optional. Standalone matches also accept direct variable assignments
 (`"a" => re = 1, _ => re = 0`) without braces or semicolons. Assignments
-use comma separators and do not produce a value. Statement blocks accept
+use comma separators and do not produce a value. Direct `throw` arms work
+in both statement and expression matches, for example
+`match code { 0 => 42, _ => throw "invalid code" }`. Only the selected arm
+throws; uncaught exceptions stop execution with status 1, while `try/except`
+can handle them and `finally` still runs. Uncaught runtime errors are red in
+native terminals (plain text when redirected or when NO_COLOR is set;
+FORCE_COLOR=1 enables color for redirected output). SDK errors stay plain.
+Statement blocks accept
 optional commas and propagate return/break/continue normally. Blocks are scoped.
 Value-returning block expressions, binding/destructuring patterns, ranges and
 the experimental integer assembly backend are not supported by this initial
@@ -299,10 +332,16 @@ path = "main.pj"
 
 [build]
 backend = "interpreter"
-
-[profile.dev]
 debug = false
 ```
+
+Set `[build].debug = true` to print lexer tokens, import diagnostics and parse
+status when running programs with `PJC run` or `PJC test`. Debugging is off by
+default. An explicit build setting applies to both dev and release runs and
+takes precedence over `[profile.dev].debug` or `[profile.release].debug`.
+Omit `build.debug` to use those existing per-profile settings instead.
+Debug output can include source literals; avoid enabling it for sensitive code.
+This does not add native debug symbols or change portable build bundles.
 
 Use `PJC run --bin app` to select a named binary, `PJC check` to parse configured
 targets, and `PJC cli` to use the standalone REPL. `PJC run` synchronizes declared

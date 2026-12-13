@@ -51,10 +51,12 @@ impl Project {
         }
         let profile_name = if release { "release" } else { "dev" };
         let profile = data.get("profile").and_then(|v| v.get(profile_name));
-        let debug = match profile.and_then(|v| v.get("debug")) {
-            Some(v) => v.as_bool().ok_or("profile.debug must be boolean")?,
-            None => false,
-        };
+        let build_debug = data.get("build").and_then(|v| v.get("debug"))
+            .map(|v| v.as_bool().ok_or("build.debug must be boolean")).transpose()?;
+        let profile_debug = profile.and_then(|v| v.get("debug"))
+            .map(|v| v.as_bool().ok_or("profile.debug must be boolean")).transpose()?;
+        // An explicit project-wide setting takes precedence over profile defaults.
+        let debug = build_debug.or(profile_debug).unwrap_or(false);
         let mut targets = Vec::new();
         if let Some(bins) = data.get("bin") {
             if let Some(list) = bins.as_array() {

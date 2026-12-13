@@ -51,6 +51,11 @@ pub fn eval(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObject>
 
         NodeType::Index => eval_index(env, node, self_obj),
 
+        NodeType::Throw => {
+            let value = eval(env, node.expr.as_ref().unwrap(), self_obj);
+            runtime_error(value.to_string_repr())
+        }
+
         NodeType::Match => {
             let arm = select_match_arm(env, node, self_obj.clone());
             let result = arm.expr.as_deref().unwrap_or_else(|| runtime_error("Runtime Error: match expression requires a value".into()));
@@ -361,15 +366,34 @@ fn eval_object_creation(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCe
     #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
     if !env.classes.contains_key(class_name) {
         if let Some(Value::Foreign(remote)) = Scope::lookup(&env.scope, class_name) {
+            if !node.params.is_empty() { runtime_error("TypeError: foreign classes do not support Payjar type arguments".into()); }
             let args: Vec<Value> = node.args.iter().map(|a| eval(env, a, self_obj.clone())).collect();
             return remote.call(&args);
         }
     }
-    let cls = env.classes.get(class_name).cloned().unwrap_or_else(|| {
+    let mut cls = env.classes.get(class_name).cloned().unwrap_or_else(|| {
         runtime_error(format!("Runtime Error: Undefined class '{}'", class_name));
     });
+    if cls.params.len() != node.params.len() {
+        runtime_error(format!("TypeError: class '{class_name}' expects {} type arguments, got {}", cls.params.len(), node.params.len()));
+    }
+    if !cls.params.is_empty() {
+        let parameters = cls.params.clone();
+        let arguments = &node.params;
+        for field in &mut cls.fields {
+            field.var_type = super::substitute_class_type(&field.var_type, &parameters, arguments);
+        }
+        // Object-local class metadata carries the concrete type arguments.
+        cls.params = arguments.clone();
+    }
     let fields: Vec<PJField> = cls.fields.iter().map(|fd| {
-        let fv = if let Some(ref e) = fd.expr { eval(env, e, None) } else { Value::Null };
+        let fv = if let Some(ref e) = fd.expr {
+            let value = eval(env, e, None);
+            if !cls.params.is_empty() && !super::value_matches_declared_type(&value, &fd.var_type) {
+                runtime_error(format!("TypeError: field '{}' expects '{}'", fd.name.as_deref().unwrap_or("?"), fd.var_type));
+            }
+            value
+        } else { Value::Null };
         PJField { name: fd.name.clone().unwrap(), val: fv, is_const: fd.is_const(), is_private: fd.is_private() }
     }).collect();
     let obj = Rc::new(RefCell::new(PJObject {

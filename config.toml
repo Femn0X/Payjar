@@ -10,5 +10,6 @@ path = "a.pj"
 
 [build]
 backend = "interpreter"
+# debug = true  # Enable interpreter diagnostics.
 
 [dependencies]

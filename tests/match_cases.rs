@@ -84,3 +84,27 @@ fn match_accepts_direct_assignment_arms() {
         assert_eq!(Payjar::new().run_statements(&source).unwrap_err().kind, PayjarErrorKind::Parse, "{code}");
     }
 }
+
+#[test]
+fn throw_arms_stop_execution_and_preserve_catch_semantics() {
+    for source in [
+        r#"println("before"); match 1 { 1 => throw "boom", _ => 0 } println("after");"#,
+        r#"println("before"); let value:Int = match 1 { 1 => throw "boom", _ => 0 }; println("after");"#,
+        r#"println("before"); match 1 { 1 => { throw "boom"; } _ => 0 } println("after");"#,
+    ] {
+        let error = Payjar::new().run_statements(source).unwrap_err();
+        assert_eq!(error.kind, PayjarErrorKind::Runtime);
+        assert_eq!(error.message, "boom");
+        assert_eq!(error.output.stdout, "before\n");
+    }
+    let result = Payjar::new().run_statements(r#"
+        println(match 1 { 1 => 42, _ => throw "not reached" });
+        try {
+            match 1 { _ => throw "caught" }
+            println("not reached");
+        } except (e) { println(e); } finally { println("finally"); }
+        println("after");
+    "#).unwrap();
+    assert_eq!(result.stdout, "42\ncaught\nfinally\nafter\n");
+    assert!(result.stderr.is_empty());
+}
