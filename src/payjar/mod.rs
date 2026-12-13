@@ -895,7 +895,8 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
             let v = eval(env, initializer, self_obj);
             if (initializer.typ == NodeType::Match || node.var_type.contains('<'))
                 && !value_matches_declared_type(&v, &node.var_type) {
-                runtime_error(format!("TypeError: initializer does not match declared type '{}' for '{}'", node.var_type, node.name.as_deref().unwrap()));
+                let subject = if initializer.typ == NodeType::Match { "match result" } else { "initializer" };
+                runtime_error(format!("TypeError: {subject} does not match declared type '{}' for '{}'", node.var_type, node.name.as_deref().unwrap()));
             }
             Scope::set_declare(&env.scope, node.name.as_deref().unwrap(), v, node.is_const());
             Signal::None
