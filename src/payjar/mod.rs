@@ -797,10 +797,37 @@ fn value_matches_declared_type(value: &Value, expected: &str) -> bool {
         "Task" => matches!(value, Value::Task(_)),
         name => match value {
             Value::Enum(enum_name, _) => enum_name == name,
-            Value::Object(object) => object.borrow().class_name == name,
+            Value::Object(object) => {
+                let object = object.borrow();
+                if let Some((base, arguments)) = name.split_once('<') {
+                    base == object.class_name && !object.class_def.params.is_empty()
+                        && arguments.strip_suffix('>') == Some(object.class_def.params.join(",").as_str())
+                } else {
+                    object.class_name == name
+                }
+            },
             _ => false,
         },
     }
+}
+
+// Replace whole type identifiers, not substrings (e.g. T in Task).
+fn substitute_class_type(ty: &str, parameters: &[String], arguments: &[String]) -> String {
+    let mut result = String::new();
+    let mut start = 0;
+    for (index, ch) in ty.char_indices() {
+        if !ch.is_alphanumeric() && ch != '_' {
+            let word = &ty[start..index];
+            result.push_str(parameters.iter().position(|p| p == word)
+                .map_or(word, |i| arguments[i].as_str()));
+            result.push(ch);
+            start = index + ch.len_utf8();
+        }
+    }
+    let word = &ty[start..];
+    result.push_str(parameters.iter().position(|p| p == word)
+        .map_or(word, |i| arguments[i].as_str()));
+    result
 }
 
 // None means the condition failed; Some(None) means an ordinary if matched;
@@ -866,14 +893,18 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
         NodeType::VarDecl => {
             let initializer = node.expr.as_ref().unwrap();
             let v = eval(env, initializer, self_obj);
-            if initializer.typ == NodeType::Match && !value_matches_declared_type(&v, &node.var_type) {
-                runtime_error(format!("TypeError: match result does not match declared type '{}' for '{}'", node.var_type, node.name.as_deref().unwrap()));
+            if (initializer.typ == NodeType::Match || node.var_type.contains('<'))
+                && !value_matches_declared_type(&v, &node.var_type) {
+                runtime_error(format!("TypeError: initializer does not match declared type '{}' for '{}'", node.var_type, node.name.as_deref().unwrap()));
             }
             Scope::set_declare(&env.scope, node.name.as_deref().unwrap(), v, node.is_const());
             Signal::None
         }
         NodeType::Assign => {
             let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
+            if node.var_type.contains('<') && !value_matches_declared_type(&v, &node.var_type) {
+                runtime_error(format!("TypeError: assignment does not match declared type '{}' for '{}'", node.var_type, node.name.as_deref().unwrap()));
+            }
             Scope::set_assign(&env.scope, node.name.as_deref().unwrap(), v);
             Signal::None
         }
@@ -895,8 +926,8 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
         }
         NodeType::Try => visit_try(env, node, self_obj),
         NodeType::Throw => {
-            let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            runtime_error(v.to_string_repr())
+            eval(env, node, self_obj);
+            Signal::None
         }
         NodeType::Match => {
             let arm = evaluator::select_match_arm(env, node, self_obj.clone());
@@ -1032,6 +1063,16 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
                         name, class_name));
                 }
 
+                {
+                    let obj = obj_rc.borrow();
+                    if !obj.class_def.params.is_empty() {
+                        if let Some(field) = obj.class_def.fields.iter().find(|f| f.name.as_deref() == Some(name)) {
+                            if !value_matches_declared_type(&new_val, &field.var_type) {
+                                runtime_error(format!("TypeError: field '{name}' expects '{}'", field.var_type));
+                            }
+                        }
+                    }
+                }
                 let mut obj = obj_rc.borrow_mut();
                 if let Some(f) = obj.find_field_mut(name) {
                     if f.is_const {
@@ -1118,6 +1159,19 @@ fn run_catching(env: &mut Env, program: &AstNode) -> Result<(), String> {
         return Err(panic_payload_to_string(payload));
     }
     Ok(())
+}
+
+// Color only native terminal diagnostics, never caught exception payloads
+// or structured SDK errors. FORCE_COLOR enables ANSI for redirected streams.
+#[cfg(all(feature = "native-host", not(target_family = "wasm")))]
+fn print_uncaught_error(message: &str) {
+    use std::io::IsTerminal;
+    let force = std::env::var("FORCE_COLOR").is_ok_and(|value| !value.is_empty() && value != "0");
+    if std::env::var_os("NO_COLOR").is_none() && (force || std::io::stderr().is_terminal()) {
+        pj_eprintln!("\x1b[31m{}\x1b[0m", message);
+    } else {
+        pj_eprintln!("{}", message);
+    }
 }
 
 // ============================================================
@@ -1398,7 +1452,7 @@ pub fn interpret_project_file(path: &str, debug: bool, root: &std::path::Path) {
     }
     if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
-        pj_eprintln!("{}", msg);
+        print_uncaught_error(&msg);
         drop(env);
         process::exit(1);
     }
@@ -1432,7 +1486,7 @@ pub fn interpret(code: &str, debug: bool) {
     let prog = parser.parse_program();
     if debug { pj_println!("=== Parse OK ==="); }
     if let Err(msg) = run_catching(&mut env, &prog) {
-        pj_eprintln!("{}", msg);
+        print_uncaught_error(&msg);
         drop(env);
         process::exit(1);
     }
@@ -1475,7 +1529,7 @@ pub fn interpret_repl(env: &mut Env, code: &str, debug: bool) {
     // so far, gone, over one mistake. Now the error is caught, printed, and
     // the CLI just keeps prompting, exactly like a real REPL should.
     if let Err(msg) = run_catching(env, &prog) {
-        pj_eprintln!("{}", msg);
+        print_uncaught_error(&msg);
     }
 }
 

@@ -323,13 +323,31 @@ impl Parser {
         self.eat(TokenType::Class);
         let name = self.cur().value.clone();
         self.eat(TokenType::Identifier);
-        self.eat(TokenType::LParen);
-        self.eat(TokenType::At);
-        self.eat(TokenType::InnerSelf);
-        self.eat(TokenType::RParen);
-        self.eat(TokenType::LBrace);
         let mut n = AstNode::new(NodeType::ClassDef);
         n.name = Some(name);
+        if self.cur().typ == TokenType::LessThan {
+            self.advance();
+            loop {
+                let param = self.cur().value.clone();
+                self.eat(TokenType::Identifier);
+                if n.params.contains(&param) {
+                    super::sdk::fail(format!("Syntax Error: duplicate type parameter '{param}'"));
+                }
+                n.params.push(param);
+                super::sdk::check_chain(n.params.len());
+                if self.cur().typ != TokenType::Comma { break; }
+                self.advance();
+            }
+            self.eat(TokenType::GreaterThan);
+        }
+        // Generic classes may omit the legacy (@self) header.
+        if n.params.is_empty() || self.cur().typ == TokenType::LParen {
+            self.eat(TokenType::LParen);
+            self.eat(TokenType::At);
+            self.eat(TokenType::InnerSelf);
+            self.eat(TokenType::RParen);
+        }
+        self.eat(TokenType::LBrace);
         while self.cur().typ != TokenType::RBrace && self.cur().typ != TokenType::Eof {
             let is_private = match self.cur().typ {
                 TokenType::Public => { self.advance(); false }
@@ -342,9 +360,9 @@ impl Parser {
                 }
             };
             match self.cur().typ {
-                TokenType::Let | TokenType::Const => {
+                TokenType::Let | TokenType::Const | TokenType::Identifier => {
                     let is_const = self.cur().typ == TokenType::Const;
-                    self.advance();
+                    if self.cur().typ != TokenType::Identifier { self.advance(); }
                     let fname = self.cur().value.clone();
                     self.eat(TokenType::Identifier);
                     let fval = if self.cur().typ == TokenType::Equal {
@@ -352,10 +370,11 @@ impl Parser {
                         Some(Box::new(self.parse_expression()))
                     } else { None };
                     self.eat(TokenType::Colon);
-                    let _typ = self.parse_type();
+                    let typ = self.parse_type();
                     self.eat(TokenType::Semicolon);
                     let mut fd = AstNode::new(NodeType::FieldDecl);
                     fd.name = Some(fname);
+                    fd.var_type = typ;
                     fd.set_is_const(is_const);
                     fd.set_is_private(is_private);
                     fd.expr = fval;
@@ -555,9 +574,12 @@ impl Parser {
                     ma.name = Some(variant);
                     return ma;
                 }
-                self.eat(TokenType::LParen);
                 let mut n = AstNode::new(NodeType::ObjectCreation);
                 n.name = Some(class_name);
+                if self.cur().typ == TokenType::LessThan {
+                    n.params = self.parse_type_arguments();
+                }
+                self.eat(TokenType::LParen);
                 if self.cur().typ != TokenType::RParen {
                     n.args.push(self.parse_expression());
                     while self.cur().typ == TokenType::Comma {
@@ -819,6 +841,24 @@ impl Parser {
         left
     }
 
+    fn parse_type_arguments(&mut self) -> Vec<String> {
+        let _depth = super::sdk::enter_depth();
+        self.eat(TokenType::LessThan);
+        let mut args = vec![self.parse_type()];
+        while self.cur().typ == TokenType::Comma {
+            self.advance();
+            args.push(self.parse_type());
+            super::sdk::check_chain(args.len());
+        }
+        // In a declaration like Box<Int>=..., the lexer combines > and =.
+        if self.cur().typ == TokenType::GreaterEqual {
+            self.tokens[self.idx] = Token::new(TokenType::Equal, "=");
+        } else {
+            self.eat(TokenType::GreaterThan);
+        }
+        args
+    }
+
     fn parse_type(&mut self) -> String {
         let token = self.cur();
         let mut name = match token.typ {
@@ -832,7 +872,12 @@ impl Parser {
             _ => super::sdk::fail(format!("TypeError: {:?} is not a valid type", token.value)),
         };
         let is_null = token.typ == TokenType::Null;
+        let is_named = token.typ == TokenType::Identifier;
         self.advance();
+        if is_named && self.cur().typ == TokenType::LessThan {
+            let args = self.parse_type_arguments();
+            name = format!("{name}<{}>", args.join(","));
+        }
         while self.cur().typ == TokenType::Multiply {
             if is_null {
                 super::sdk::fail("TypeError: Null cannot be a pointer type".into());
@@ -857,7 +902,7 @@ impl Parser {
             super::sdk::fail(format!("TypeError: Variable '{}' declared as '{}' but assigned incompatible expression", name, var_type));
         }
 
-        let declared_depth = var_type.chars().filter(|&c| c == '*').count();
+        let declared_depth = var_type.len() - var_type.trim_end_matches('*').len();
         let is_dict_node = val.typ == NodeType::Dict;
         if val.typ == NodeType::Match {
             // The chosen arm is evaluated at runtime, like other dynamic expressions.
@@ -910,7 +955,8 @@ impl Parser {
         self.eat(TokenType::Equal);
         let val = self.parse_expression();
 
-        if let Some(expected_type) = self.var_types.get(&name).cloned() {
+        let expected_type = self.var_types.get(&name).cloned().unwrap_or_default();
+        if !expected_type.is_empty() {
             if !check_node_type(&expected_type, &val) {
                 super::sdk::fail(format!("TypeError: Cannot assign expression to variable '{}' of type '{}'", name, expected_type));
             }
@@ -918,6 +964,7 @@ impl Parser {
 
         let mut n = AstNode::new(NodeType::Assign);
         n.name = Some(name);
+        n.var_type = expected_type;
         n.expr = Some(Box::new(val));
         n
     }
@@ -1026,6 +1073,9 @@ impl Parser {
                 arm.body = self.parse_body();
                 self.var_types = outer_types;
                 self.eat(TokenType::RBrace);
+            } else if self.cur().typ == TokenType::Throw {
+                arm.expr = Some(Box::new(self.parse_throw_value()));
+                if self.cur().typ == TokenType::Semicolon { self.advance(); }
             } else if statement && self.cur().typ == TokenType::Identifier
                 && self.peek(1).typ == TokenType::Equal
             {
@@ -1225,12 +1275,16 @@ impl Parser {
         n
     }
 
-    fn parse_throw(&mut self) -> AstNode {
+    fn parse_throw_value(&mut self) -> AstNode {
         self.eat(TokenType::Throw);
-        let e = self.parse_expression();
-        self.eat(TokenType::Semicolon);
         let mut n = AstNode::new(NodeType::Throw);
-        n.expr = Some(Box::new(e));
+        n.expr = Some(Box::new(self.parse_expression()));
+        n
+    }
+
+    fn parse_throw(&mut self) -> AstNode {
+        let n = self.parse_throw_value();
+        self.eat(TokenType::Semicolon);
         n
     }
 
