@@ -1,0 +1,60 @@
+#!/bin/bash
+# Linux initramfs entry point. Keep PID 1 alive even if a session exits.
+[[ $$ == 1 ]] || { printf 'FND init must be PID 1\n' >&2; exit 1; }
+export PATH=/bin HOME=/root LC_ALL=C TERM=linux
+umask 022
+bb=/bin/busybox
+
+rescue() {
+    printf 'FND boot error: %s. Starting a recovery shell.\n' "$*" >&2
+    while true; do /bin/bash --noprofile --norc -i; "$bb" sleep 1; done
+}
+
+"$bb" mount -t devtmpfs devtmpfs /dev || rescue devtmpfs
+exec </dev/console >/dev/console 2>&1
+"$bb" mount -t proc -o nosuid,nodev,noexec proc /proc || rescue proc
+"$bb" mount -t sysfs -o nosuid,nodev,noexec sysfs /sys || rescue sysfs
+tty=/dev/tty1
+if [[ " $(</proc/cmdline) " == *' console=ttyS0,'* ]]; then
+    tty=/dev/ttyS0
+    export TERM=vt100
+fi
+exec 0<>"$tty" 1>&0 2>&1
+printf 'fnd\n' > /proc/sys/kernel/hostname
+printf '\nFND  |  Starting Linux %s\n' "$(</proc/sys/kernel/osrelease)"
+while read -r module; do
+    # The generic CRC32C module also works on CPUs lacking SSE 4.2.
+    if [[ $module == crc32c-intel.ko && $(</proc/cpuinfo) != *sse4_2* ]]; then
+        continue
+    fi
+    "$bb" insmod "/lib/modules/$module" || printf 'Driver unavailable: %s\n' "$module" >&2
+done </etc/modules
+cd /root || rescue /root
+while true; do
+    "$bb" setsid -c /bin/bash --noprofile --norc /lib/live.bash
+    status=$?
+    # When the session leader exits, Linux can hang up every open reference
+    # to the controlling terminal, including the descriptors inherited here.
+    exec 0<>"$tty" 1>&0 2>&1
+    case $status in
+        80|81)
+            "$bb" sync
+            failed=0
+            while read -r _ target _; do
+                if [[ $target == /mnt/* ]]; then
+                    "$bb" umount "$target" || failed=1
+                fi
+            done </proc/mounts
+            if ((failed)); then
+                printf 'A volume is busy. Detach it before shutdown.\n' >&2
+                continue
+            fi
+            "$bb" sync
+            printf 'FND stopped.\n'
+            if ((status == 80)); then "$bb" poweroff -f; else "$bb" reboot -f; fi
+            ;;
+        0) printf 'Session closed.\n' ;;
+        *) printf 'Session ended with status %d. Restarting.\n' "$status" >&2 ;;
+    esac
+    "$bb" sleep 1
+done

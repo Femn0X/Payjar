@@ -1,0 +1,4 @@
+/out/
+/packages/
+/.build.*
+__pycache__/

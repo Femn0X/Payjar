@@ -1,0 +1,181 @@
+#!/bin/bash
+# FND command interpreter. All core commands use only Bash builtins.
+# The live session supplies two optional functions, live_help and live_command.
+
+fnd_error() { printf 'fnd: %s\n' "$*" >&2; return 1; }
+usage() { fnd_error "usage: $*"; return 2; }
+
+# Turn one line into words without evaluating it as shell code. Empty quoted
+# words are preserved. In single quotes even a backslash is literal.
+tokenize() {
+    local line=$1 word='' quote='' ch i active=0 escaped=0
+    words=()
+    ((${#line} <= 4096)) || { fnd_error 'line exceeds 4096 bytes'; return 2; }
+    for ((i=0; i<${#line}; i++)); do
+        ch=${line:i:1}
+        if ((escaped)); then
+            word+=$ch
+            escaped=0
+        elif [[ $ch == \\ && $quote != "'" ]]; then
+            escaped=1
+            active=1
+        elif [[ -n $quote ]]; then
+            if [[ $ch == "$quote" ]]; then quote=''; else word+=$ch; fi
+        elif [[ $ch == "'" || $ch == '"' ]]; then
+            quote=$ch
+            active=1
+        elif [[ $ch == ' ' || $ch == $'\t' ]]; then
+            if ((active)); then words+=("$word"); word=''; active=0; fi
+        else
+            word+=$ch
+            active=1
+        fi
+    done
+    if [[ -n $quote || $escaped == 1 ]]; then
+        fnd_error 'unclosed quote or trailing backslash'
+        return 2
+    fi
+    if ((active)); then words+=("$word"); fi
+}
+
+fnd_help() {
+    printf '%s\n' \
+        'FND  |  Commands' \
+        '  ls [DIR]        cd [DIR]         pwd             cat FILE' \
+        '  write FILE TEXT (new file)       append FILE TEXT' \
+        '  info            disks            mounts          filesystems' \
+        '  config [prompt NAME | color on|off | umask OCTAL]' \
+        '  help            clear            exit'
+    if declare -F live_help >/dev/null; then live_help; fi
+    printf '%s\n' 'Quote spaces with "..." or use \. Shell expressions are literal.'
+}
+
+list_dir() {
+    local dir=$1 item suffix
+    [[ -d $dir && -r $dir && -x $dir ]] || { fnd_error "cannot list $dir"; return; }
+    for item in "$dir"/*; do
+        suffix=''
+        if [[ -L $item ]]; then suffix=@; elif [[ -d $item ]]; then suffix=/; fi
+        printf '%q%s\n' "${item##*/}" "$suffix"
+    done
+}
+
+show_text() {
+    local line
+    [[ -f $1 && -r $1 ]] || { fnd_error "cannot read regular file $1"; return; }
+    {
+        while IFS= read -r line; do printf '%s\n' "$line"; done
+        if [[ -n $line ]]; then printf '%s' "$line"; fi
+    } < "$1"
+}
+
+save_text() {
+    local mode=$1 file=$2
+    shift 2
+    [[ -n $file && ! -L $file && ( ! -e $file || -f $file ) ]] ||
+        { fnd_error 'expected a regular file, not a symlink or device'; return; }
+    if [[ $mode == write ]]; then
+        (set -o noclobber; printf '%s\n' "$*" > "$file")
+    else
+        printf '%s\n' "$*" >> "$file"
+    fi
+}
+
+sys_info() {
+    local seconds key value rest
+    [[ -r /proc/uptime && -r /proc/meminfo ]] || { fnd_error 'procfs unavailable'; return; }
+    read -r seconds rest </proc/uptime
+    printf 'Host       %s\nKernel     Linux %s (%s)\nUptime     %s seconds\n' \
+        "$(</proc/sys/kernel/hostname)" "$(</proc/sys/kernel/osrelease)" "$MACHTYPE" "${seconds%.*}"
+    while read -r key value rest; do
+        case $key in
+            MemTotal:) printf 'RAM        %d MiB\n' "$((value / 1024))" ;;
+            MemAvailable:) printf 'Available  %d MiB\n' "$((value / 1024))" ;;
+        esac
+    done </proc/meminfo
+}
+
+configure() {
+    case $# in
+        0) printf 'prompt %s\ncolor %s\numask ' "$label" "$color"; umask; return ;;
+        2) case $1 in
+               prompt) if [[ $2 =~ ^[a-zA-Z0-9._-]{1,24}$ ]]; then label=$2; return; fi ;;
+               color) if [[ $2 == on || $2 == off ]]; then color=$2; return; fi ;;
+               umask) if [[ $2 =~ ^0?[0-7]{3}$ ]]; then umask "$2"; return; fi ;;
+           esac ;;
+    esac
+    usage 'config [prompt NAME | color on|off | umask OCTAL]'
+}
+
+dispatch() {
+    local cmd=$1
+    shift
+    case $cmd in
+        help|pwd|info|disks|mounts|filesystems|exit|clear)
+            (($# == 0)) || { usage "$cmd"; return; }
+            case $cmd in
+                help) fnd_help ;;
+                pwd) pwd -P ;;
+                info) sys_info ;;
+                disks) show_text /proc/partitions ;;
+                mounts) show_text /proc/mounts ;;
+                filesystems) show_text /proc/filesystems ;;
+                clear) printf '\033[2J\033[H' ;;
+                exit) done_requested=1 ;;
+            esac ;;
+        config) configure "$@" ;;
+        cd) (($# <= 1)) || { usage 'cd [DIR]'; return; }
+            builtin cd -P -- "${1-"$HOME"}" || return ;;
+        ls) (($# <= 1)) || { usage 'ls [DIR]'; return; }
+            list_dir "${1-.}" ;;
+        cat) (($# == 1)) || { usage 'cat FILE'; return; }
+            show_text "$1" ;;
+        write|append) (($# >= 2)) || { usage "$cmd FILE TEXT"; return; }
+            save_text "$cmd" "$@" ;;
+        *) if declare -F live_command >/dev/null; then
+               live_command "$cmd" "$@"
+           else
+               fnd_error "unknown command '$cmd' (try help)"
+               return 127
+           fi ;;
+    esac
+}
+
+run_line() {
+    local -a words
+    tokenize "$1" || return "$?"
+    if ((${#words[@]})); then dispatch "${words[@]}"; fi
+}
+
+fnd_main() {
+    local label=fnd color=off line prompt display done_requested=0 status=0
+    export LC_ALL=C
+    unset CDPATH GLOBIGNORE
+    shopt -s dotglob nullglob
+    if (($#)); then
+        [[ $# == 2 && $1 == -c ]] || { usage 'fnd [-c "command"]'; return; }
+        run_line "$2"
+        return
+    fi
+    if [[ -t 0 ]]; then
+        printf '\n\033[1;36mFND 0.1.0\033[0m  |  Flexible Native Distribution\nType help for commands.\n\n'
+        # Ctrl-C abandons a command. PID 1 also restarts closed sessions.
+        trap 'printf "\n"' INT
+    fi
+    while (( ! done_requested )); do
+        if [[ -t 0 ]]; then
+            printf -v display '%q' "$PWD"
+            prompt="$label $display > "
+            if [[ $color == on ]]; then prompt=$'\001\e[36m\002'"$prompt"$'\001\e[0m\002'; fi
+            IFS= read -e -r -p "$prompt" line || break
+            if [[ -n $line ]]; then history -s "$line"; fi
+        else
+            IFS= read -r line || [[ -n $line ]] || break
+        fi
+        run_line "$line"
+        status=$?
+    done
+    return "$status"
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then fnd_main "$@"; fi

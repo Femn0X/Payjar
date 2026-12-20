@@ -1,0 +1,26 @@
+# Storage paths, then filesystem prerequisites and drivers.
+virtio_pci
+virtio_blk
+virtio_scsi
+ahci
+ata_piix
+sd_mod
+sr_mod
+nvme
+xhci_pci
+ehci_pci
+uhci_hcd
+usbhid
+hid_generic
+usb_storage
+uas
+nls_cp437
+nls_ascii
+nls_iso8859_1
+nls_utf8
+crc32c_generic
+ext4
+vfat
+exfat
+ntfs3
+isofs
