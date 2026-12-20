@@ -9,8 +9,26 @@ import shutil
 import subprocess
 import tempfile
 import time
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class Target(NamedTuple):
+    emulator: str
+    cpu: str
+    machine: str
+    firmware: str
+    release: str
+
+
+TARGETS = {
+    "x86": Target("i386", "qemu32", "pc", "OVMF32", "-686 (i686-"),
+    "x86_64": Target("x86_64", "qemu64", "pc", "OVMF", "-amd64 (x86_64-"),
+    "arm32": Target("arm", "cortex-a15", "virt,highmem=off", "AAVMF32", "-armmp (arm-"),
+    "arm64": Target("aarch64", "cortex-a57", "virt", "AAVMF", "-arm64 (aarch64-"),
+}
+
 FILESYSTEMS = {
     "ext4": ("ext4", ["mkfs.ext4", "-F", "-q"]),
     "fat32": ("vfat", ["mkfs.fat", "-F", "32"]),
@@ -34,7 +52,9 @@ def make_drives(directory):
         result = subprocess.run([*command, path], stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True)
         check(result.returncode == 0, result.stdout)
-        args.extend(["-drive", f"file={path},if=virtio,format=raw"])
+        # Explicit PCI placement keeps vda..vdd in the same order on ARM and x86.
+        args.extend(["-drive", f"file={path},if=none,id={fs},format=raw",
+                     "-device", f"virtio-blk-pci,drive={fs}"])
     return args
 
 
@@ -76,17 +96,20 @@ class Console:
 
 
 def exercise(console, args):
-    console.until(b"Serial console")
-    console.send("s")
+    arm = args.arch.startswith("arm")
+    console.until(b"Serial console", 90 if arm else 45)
+    if not arm:  # ARM should reach the PL011 console without a key press.
+        console.send("s")
     boot = console.until(b"fnd /root > ", 90)
     check("Flexible Native Distribution" in boot and "Driver unavailable:" not in boot, boot)
     cmd = console.command
     cmd("help", "Live system")
     kernel = cmd("info", "Kernel     Linux")
-    expected_release = "-686 (i686-" if args.arch == "x86" else "-amd64 (x86_64-"
+    expected_release = TARGETS[args.arch].release
     check(expected_release in kernel, f"wrong kernel for {args.arch}: {kernel}")
-    cpuinfo = cmd("cat /proc/cpuinfo", "vendor_id")
-    vendor = re.search(r"^vendor_id\s*:\s*(\S+)", cpuinfo, re.M).group(1)
+    field = "CPU implementer" if arm else "vendor_id"
+    cpuinfo = cmd("cat /proc/cpuinfo", field)
+    vendor = re.search(rf"^{field}\s*:\s*(\S+)", cpuinfo, re.M).group(1)
     if args.vendor:
         check(vendor == args.vendor, f"expected {args.vendor}, saw {vendor}")
     print(f"CPU {args.cpu} ({vendor})")
@@ -152,40 +175,62 @@ def exercise(console, args):
     check(console.process.wait(timeout=15) == 0, "QEMU failed on poweroff")
 
 
+def firmware_args(target, directory):
+    arm = target.firmware.startswith("AA")
+    family = "AAVMF" if arm else "OVMF"
+    folder = Path(os.environ.get(f"{family}_DIR", f"/usr/share/{family}"))
+    suffix = "" if arm else "_4M"
+    code = folder / f"{target.firmware}_CODE{suffix}.fd"
+    template = folder / f"{target.firmware}_VARS{suffix}.fd"
+    nvram = directory / "vars.fd"
+    check(code.is_file() and template.is_file(), f"missing {code} or {template}")
+    shutil.copyfile(template, nvram)
+    return ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
+            "-drive", f"if=pflash,unit=1,format=raw,file={nvram}"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--uefi", action="store_true", help="use OVMF instead of SeaBIOS")
+    parser.add_argument("--uefi", action="store_true", help="use UEFI on x86 (always enabled on ARM)")
     parser.add_argument("--usb", action="store_true", help="boot from a virtual USB stick")
-    parser.add_argument("--arch", choices=("x86", "x86_64"), default="x86_64")
+    parser.add_argument("--arch", choices=TARGETS, default="x86_64")
+    parser.add_argument("--interactive", action="store_true", help="open a serial session without test disks")
     parser.add_argument("--cpu", help="QEMU CPU model and optional feature overrides")
-    parser.add_argument("--vendor", help="verify this CPUID vendor string inside the guest")
+    parser.add_argument("--vendor", help="verify the CPUID vendor or ARM implementer ID")
     parser.add_argument("--iso", type=Path)
     args = parser.parse_args()
-    ia32 = args.arch == "x86"
+    arm = args.arch.startswith("arm")
+    target = TARGETS[args.arch]
+    args.uefi = args.uefi or arm
     args.iso = args.iso or ROOT / "out" / f"fnd-{args.arch}.iso"
-    args.cpu = args.cpu or ("qemu32" if ia32 else "qemu64")
-    emulator = "qemu-system-i386" if ia32 else "qemu-system-x86_64"
+    args.cpu = args.cpu or target.cpu
     check(args.iso.is_file(), f"missing ISO: {args.iso}")
     with tempfile.TemporaryDirectory(prefix="fnd-vm-") as temp:
         directory = Path(temp)
-        command = [emulator, "-machine", "accel=tcg", "-cpu", args.cpu, "-m", "256",
+        command = [f"qemu-system-{target.emulator}", "-machine", f"{target.machine},accel=tcg",
+                   "-cpu", args.cpu, "-m", "512" if arm else "256",
                    "-display", "none", "-serial", "stdio", "-monitor", "none",
-                   "-nic", "none", "-no-reboot"]
+                   "-nic", "none"]
         if args.usb:
             command += ["-device", "qemu-xhci", "-drive",
                         f"if=none,id=stick,format=raw,file={args.iso},readonly=on",
                         "-device", "usb-storage,drive=stick,bootindex=1"]
+        elif arm:
+            command += ["-device", "virtio-scsi-pci,id=scsi",
+                        "-drive", f"if=none,id=cdrom,media=cdrom,format=raw,file={args.iso},readonly=on",
+                        "-device", "scsi-cd,bus=scsi.0,drive=cdrom,bootindex=1"]
         else:
             command += ["-boot", "d", "-cdrom", str(args.iso)]
-        if "QEMU_BIOS_DIR" in os.environ:
+        if not arm and "QEMU_BIOS_DIR" in os.environ:
             command.extend(["-L", os.environ["QEMU_BIOS_DIR"]])
         if args.uefi:
-            ovmf = Path(os.environ.get("OVMF_DIR", "/usr/share/OVMF"))
-            prefix = "OVMF32" if ia32 else "OVMF"
-            nvram = directory / "vars.fd"
-            shutil.copyfile(ovmf / f"{prefix}_VARS_4M.fd", nvram)
-            command += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={ovmf}/{prefix}_CODE_4M.fd",
-                        "-drive", f"if=pflash,unit=1,format=raw,file={nvram}"]
+            command.extend(firmware_args(target, directory))
+        if args.interactive:
+            hint = "Wait for the serial console." if arm else "Select Serial console with s at GRUB."
+            print(hint, "Use poweroff to exit.", flush=True)
+            subprocess.run(command, check=True)
+            return
+        command.append("-no-reboot")
         command.extend(make_drives(directory))
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as vm:

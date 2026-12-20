@@ -1,15 +1,20 @@
-# Storage paths, then filesystem prerequisites and drivers.
+# Module name, optionally followed by a CPU family (x86 or arm).
 virtio_pci
+virtio_mmio arm
 virtio_blk
 virtio_scsi
 ahci
-ata_piix
+ata_piix x86
+mmc_block arm
+sdhci_pci arm
+sdhci_pltfm arm
 sd_mod
 sr_mod
 nvme
 xhci_pci
 ehci_pci
-uhci_hcd
+uhci_hcd x86
+virtio_gpu arm
 usbhid
 hid_generic
 usb_storage

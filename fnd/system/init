@@ -14,19 +14,22 @@ rescue() {
 exec </dev/console >/dev/console 2>&1
 "$bb" mount -t proc -o nosuid,nodev,noexec proc /proc || rescue proc
 "$bb" mount -t sysfs -o nosuid,nodev,noexec sysfs /sys || rescue sysfs
-tty=/dev/tty1
-if [[ " $(</proc/cmdline) " == *' console=ttyS0,'* ]]; then
-    tty=/dev/ttyS0
-    export TERM=vt100
-fi
+case " $(</proc/cmdline) " in
+    *' console=ttyAMA0,'*) tty=/dev/ttyAMA0; export TERM=vt100 ;;
+    *' console=ttyS0,'*) tty=/dev/ttyS0; export TERM=vt100 ;;
+    *) tty=/dev/tty1 ;;
+esac
+[[ -c $tty ]] || tty=/dev/tty1
 exec 0<>"$tty" 1>&0 2>&1
 printf 'fnd\n' > /proc/sys/kernel/hostname
 printf '\nFND  |  Starting Linux %s\n' "$(</proc/sys/kernel/osrelease)"
 while read -r module; do
-    # The generic CRC32C module also works on CPUs lacking SSE 4.2.
-    if [[ $module == crc32c-intel.ko && $(</proc/cpuinfo) != *sse4_2* ]]; then
-        continue
-    fi
+    # ext4 can request accelerators as soft dependencies. The generic CRC32C
+    # driver is always loaded, including on CPUs without these instructions.
+    case $module in
+        crc32c-intel.ko) [[ $(</proc/cpuinfo) == *sse4_2* ]] || continue ;;
+        crc32-arm-ce.ko) [[ $(</proc/cpuinfo) == *' crc32 '* ]] || continue ;;
+    esac
     "$bb" insmod "/lib/modules/$module" || printf 'Driver unavailable: %s\n' "$module" >&2
 done </etc/modules
 cd /root || rescue /root

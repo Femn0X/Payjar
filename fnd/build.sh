@@ -8,7 +8,7 @@ base=$PWD
 output=$base/out
 grub=${GRUB_DIR:-/usr/lib/grub}
 fail() { printf 'build: %s\n' "$*" >&2; exit 1; }
-usage='Usage: ./build.sh [x86_64|x86]'
+usage='Usage: ./build.sh [x86_64|x86|arm64|arm32]'
 (( $# <= 1 )) || fail "$usage"
 arch=${1-x86_64}
 required=(kernel bash-static busybox-static)
@@ -28,16 +28,29 @@ case $arch in
         label=FND_X86
         required+=(ntfs-3g libntfs-3g89 libc6)
         ;;
+    arm64)
+        deb_arch=arm64
+        flavour=arm64
+        efi=arm64-efi
+        loader=BOOTAA64.EFI
+        label=FND_ARM64
+        required+=(grub-efi-arm64-bin)
+        ;;
+    arm32)
+        deb_arch=armhf
+        flavour=armmp
+        efi=arm-efi
+        loader=BOOTARM.EFI
+        label=FND_ARM32
+        required+=(grub-efi-arm-bin)
+        ;;
     *) fail "$usage" ;;
 esac
 for tool in dpkg-deb cpio gzip xz zstd depmod modprobe grub-mkimage grub-script-check \
             xorriso mformat mmd mcopy sha256sum; do
     command -v "$tool" >/dev/null || fail "missing $tool (see README.md)"
 done
-for platform in i386-pc "$efi"; do
-    [[ -f $grub/$platform/linux.mod ]] || fail "missing GRUB $platform modules"
-done
-for script in system/{init,fnd,live.bash} boot/packages-x86.sh; do bash -n "$script"; done
+for script in system/{init,fnd,live.bash} boot/packages*.sh; do bash -n "$script"; done
 
 work=$(mktemp -d "$base/.build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -53,8 +66,8 @@ chmod 1777 "$root/tmp"
 # apt-get download does not install packages or run their maintainer scripts.
 if [[ -n ${FND_PACKAGES:-} ]]; then
     pkg=$(cd -- "$FND_PACKAGES" && pwd)
-elif [[ $arch == x86 ]]; then
-    ./boot/packages-x86.sh "$pkg"
+elif [[ $arch != x86_64 ]]; then
+    ./boot/packages.sh "$arch" "$pkg"
 else
     kernel_pkg=$(apt-cache depends linux-image-amd64 |
         awk '/Depends: linux-image-[0-9].*-amd64$/ && !found {print $2; found=1}')
@@ -65,14 +78,13 @@ declare -A seen=()
 for deb in "$pkg"/*.deb; do
     [[ -f $deb ]] || fail "no .deb packages in $pkg"
     name=$(dpkg-deb -f "$deb" Package)
-    case $name in
-        bash-static|busybox-static) key=$name ;;
-        linux-image-[0-9]*-"$flavour") key=kernel ;;
-        ntfs-3g|libntfs-3g89|libc6)
-            [[ $arch == x86 ]] || fail "unexpected input $name"
-            key=$name ;;
-        *) fail "unexpected input $name" ;;
-    esac
+    if [[ $name == linux-image-[0-9]*-"$flavour" ]]; then
+        key=kernel
+    elif [[ $name != kernel && " ${required[*]} " == *" $name "* ]]; then
+        key=$name
+    else
+        fail "unexpected input $name for $arch"
+    fi
     [[ $(dpkg-deb -f "$deb" Architecture) == "$deb_arch" ]] || fail "$name is not $deb_arch"
     [[ ! -v seen[$key] ]] || fail "multiple packages for $key"
     seen[$key]=1
@@ -86,11 +98,21 @@ for key in "${required[@]}"; do
     [[ -v seen[$key] ]] || fail "missing $deb_arch package for $key"
 done
 cp /usr/share/common-licenses/{GPL-2,GPL-3,LGPL-2.1} "$iso/licenses/"
-cp "$grub/../../share/doc/grub-common/copyright" "$iso/licenses/grub.txt"
+if [[ $arch == arm* ]]; then
+    # grub-mkimage is a host tool. Its modules must match the target CPU.
+    grub=$sys/usr/lib/grub
+    menu=boot/grub-arm.cfg
+else
+    [[ -f $grub/i386-pc/linux.mod ]] || fail 'missing GRUB i386-pc modules'
+    cp "$grub/../../share/doc/grub-common/copyright" "$iso/licenses/grub.txt"
+    menu=boot/grub.cfg
+fi
+[[ -f $grub/$efi/linux.mod ]] || fail "missing GRUB $efi modules"
 grub-mkimage --version >> "$iso/packages.txt"
 grub-mkimage --version >> "$iso/source/debian.txt"
 # Include only the reviewed distribution files, never the build environment.
-cp --parents .gitignore LICENSE README.md build.sh boot/{early.cfg,grub.cfg,modules,packages-x86.sh} \
+cp --parents .gitignore LICENSE README.md build.sh \
+    boot/{early.cfg,grub.cfg,grub-arm.cfg,modules,packages.sh,packages-x86.sh} \
     system/{fnd,init,live.bash,os-release} tests/{core.sh,vm.py} "$iso/source/fnd/"
 cat "$iso/packages.txt"
 kernels=("$sys"/boot/vmlinuz-*)
@@ -117,8 +139,13 @@ ln -s /proc/self/mounts "$root/etc/mtab"
 # Resolve dependencies against this kernel only. Flatten the ordered set so
 # PID 1 can load it with insmod, without udev or the host's modprobe rules.
 depmod -b "$sys" "$release"
-while read -r driver _; do
+while read -r driver family _; do
     [[ -z $driver || $driver == \#* ]] && continue
+    case $family in
+        '') ;;
+        x86|arm) [[ $arch == "$family"* ]] || continue ;;
+        *) fail "invalid CPU family $family for module $driver" ;;
+    esac
     if [[ $arch == x86 && $driver == ntfs3 ]]; then driver=fuse; fi
     modprobe --show-depends -C "$work/empty" -d "$sys" -S "$release" "$driver"
 done < boot/modules > "$work/deps"
@@ -145,13 +172,19 @@ done < "$work/deps"
 # Distinct labels prevent GRUB from loading the other architecture's kernel
 # when both drives are attached.
 sed "s/@LABEL@/$label/g" boot/early.cfg > "$work/early.cfg"
-sed "s/@ARCH@/$arch/g" boot/grub.cfg > "$iso/boot/grub/grub.cfg"
+sed "s/@ARCH@/$arch/g" "$menu" > "$iso/boot/grub/grub.cfg"
 grub-script-check "$work/early.cfg"
 grub-script-check "$iso/boot/grub/grub.cfg"
 common=(-c "$work/early.cfg" -p /boot/grub)
 modules=(iso9660 part_gpt part_msdos normal linux search search_label test serial terminal echo)
-grub-mkimage "${common[@]}" -d "$grub/i386-pc" -O i386-pc-eltorito \
-    -o "$iso/boot/bios.img" biosdisk "${modules[@]}"
+bios=()
+if [[ $arch == x86* ]]; then
+    grub-mkimage "${common[@]}" -d "$grub/i386-pc" -O i386-pc-eltorito \
+        -o "$iso/boot/bios.img" biosdisk "${modules[@]}"
+    bios=(--grub2-mbr "$grub/i386-pc/boot_hybrid.img"
+          -b boot/bios.img --grub2-boot-info -no-emul-boot -boot-load-size 4
+          -boot-info-table -eltorito-alt-boot)
+fi
 grub-mkimage "${common[@]}" -d "$grub/$efi" -O "$efi" \
     -o "$work/$loader" fat efi_gop "${modules[@]}"
 esp=$work/efi.img
@@ -159,11 +192,9 @@ mformat -i "$esp" -C -T 8192 ::
 mmd -i "$esp" ::EFI ::EFI/BOOT
 mcopy -i "$esp" "$work/$loader" ::EFI/BOOT/
 image=fnd-$arch.iso
-xorriso -as mkisofs -quiet -V "$label" -R \
-    --grub2-mbr "$grub/i386-pc/boot_hybrid.img" -partition_offset 16 \
-    -b boot/bios.img --grub2-boot-info -no-emul-boot -boot-load-size 4 -boot-info-table \
+xorriso -as mkisofs -quiet -V "$label" -R -partition_offset 16 "${bios[@]}" \
     -append_partition 2 0xef "$esp" -appended_part_as_gpt \
-    -eltorito-alt-boot -e '--interval:appended_partition_2:all::' -no-emul-boot \
+    -e '--interval:appended_partition_2:all::' -no-emul-boot \
     -o "$work/$image" "$iso"
 (cd "$work" && sha256sum "$image" > "$image.sha256")
 mv -f -- "$work/$image" "$work/$image.sha256" "$output/"
