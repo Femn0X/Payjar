@@ -8,16 +8,36 @@ base=$PWD
 output=$base/out
 grub=${GRUB_DIR:-/usr/lib/grub}
 fail() { printf 'build: %s\n' "$*" >&2; exit 1; }
-[[ $# == 0 ]] || fail 'Usage: ./build.sh (see README.md for environment options)'
+usage='Usage: ./build.sh [x86_64|x86]'
+(( $# <= 1 )) || fail "$usage"
+arch=${1-x86_64}
+required=(kernel bash-static busybox-static)
+case $arch in
+    x86_64)
+        deb_arch=amd64
+        flavour=amd64
+        efi=x86_64-efi
+        loader=BOOTX64.EFI
+        label=FND_LIVE
+        ;;
+    x86)
+        deb_arch=i386
+        flavour=686
+        efi=i386-efi
+        loader=BOOTIA32.EFI
+        label=FND_X86
+        required+=(ntfs-3g libntfs-3g89 libc6)
+        ;;
+    *) fail "$usage" ;;
+esac
 for tool in dpkg-deb cpio gzip xz zstd depmod modprobe grub-mkimage grub-script-check \
             xorriso mformat mmd mcopy sha256sum; do
     command -v "$tool" >/dev/null || fail "missing $tool (see README.md)"
 done
-for platform in i386-pc x86_64-efi; do
+for platform in i386-pc "$efi"; do
     [[ -f $grub/$platform/linux.mod ]] || fail "missing GRUB $platform modules"
 done
-for script in system/{init,fnd,live.bash}; do bash -n "$script"; done
-for file in boot/*.cfg; do grub-script-check "$file"; done
+for script in system/{init,fnd,live.bash} boot/packages-x86.sh; do bash -n "$script"; done
 
 work=$(mktemp -d "$base/.build.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
@@ -33,6 +53,8 @@ chmod 1777 "$root/tmp"
 # apt-get download does not install packages or run their maintainer scripts.
 if [[ -n ${FND_PACKAGES:-} ]]; then
     pkg=$(cd -- "$FND_PACKAGES" && pwd)
+elif [[ $arch == x86 ]]; then
+    ./boot/packages-x86.sh "$pkg"
 else
     kernel_pkg=$(apt-cache depends linux-image-amd64 |
         awk '/Depends: linux-image-[0-9].*-amd64$/ && !found {print $2; found=1}')
@@ -45,10 +67,13 @@ for deb in "$pkg"/*.deb; do
     name=$(dpkg-deb -f "$deb" Package)
     case $name in
         bash-static|busybox-static) key=$name ;;
-        linux-image-[0-9]*-amd64) key=kernel ;;
+        linux-image-[0-9]*-"$flavour") key=kernel ;;
+        ntfs-3g|libntfs-3g89|libc6)
+            [[ $arch == x86 ]] || fail "unexpected input $name"
+            key=$name ;;
         *) fail "unexpected input $name" ;;
     esac
-    [[ $(dpkg-deb -f "$deb" Architecture) == amd64 ]] || fail "$name is not amd64"
+    [[ $(dpkg-deb -f "$deb" Architecture) == "$deb_arch" ]] || fail "$name is not $deb_arch"
     [[ ! -v seen[$key] ]] || fail "multiple packages for $key"
     seen[$key]=1
     printf '%s %s\n' "$name" "$(dpkg-deb -f "$deb" Version)" >> "$iso/packages.txt"
@@ -57,21 +82,32 @@ for deb in "$pkg"/*.deb; do
     dpkg-deb -x "$deb" "$sys"
     cp "$sys/usr/share/doc/$name/copyright" "$iso/licenses/$key.txt"
 done
-[[ ${#seen[@]} == 3 ]] || fail 'need one kernel, bash-static and busybox-static'
+for key in "${required[@]}"; do
+    [[ -v seen[$key] ]] || fail "missing $deb_arch package for $key"
+done
 cp /usr/share/common-licenses/{GPL-2,GPL-3,LGPL-2.1} "$iso/licenses/"
 cp "$grub/../../share/doc/grub-common/copyright" "$iso/licenses/grub.txt"
 grub-mkimage --version >> "$iso/packages.txt"
 grub-mkimage --version >> "$iso/source/debian.txt"
 # Include only the reviewed distribution files, never the build environment.
-cp --parents .gitignore LICENSE README.md build.sh boot/{early.cfg,grub.cfg,modules} \
+cp --parents .gitignore LICENSE README.md build.sh boot/{early.cfg,grub.cfg,modules,packages-x86.sh} \
     system/{fnd,init,live.bash,os-release} tests/{core.sh,vm.py} "$iso/source/fnd/"
 cat "$iso/packages.txt"
 kernels=("$sys"/boot/vmlinuz-*)
 [[ ${#kernels[@]} == 1 && -s ${kernels[0]} ]] || fail 'expected a single bootable kernel'
 release=${kernels[0]##*/vmlinuz-}
 cp "${kernels[0]}" "$iso/boot/linux"
-install -m 755 "$sys/usr/bin/bash-static" "$root/bin/bash"
-install -m 755 "$sys/usr/bin/busybox" "$root/bin/busybox"
+# Bookworm uses /bin and /lib, while Trixie packages use /usr/bin and /usr/lib.
+[[ -d $sys/bin ]] || ln -s usr/bin "$sys/bin"
+[[ -d $sys/lib ]] || ln -s usr/lib "$sys/lib"
+install -m 755 "$sys/bin/bash-static" "$root/bin/bash"
+install -m 755 "$sys/bin/busybox" "$root/bin/busybox"
+if [[ $arch == x86 ]]; then
+    # The Bookworm 686 kernel omits ntfs3. Only this helper needs shared libraries.
+    install -m 755 "$sys/bin/ntfs-3g" "$root/bin/"
+    install -m 755 "$sys"/lib/i386-linux-gnu/{ld-linux.so.2,libc.so.6,libntfs-3g.so.89} "$root/lib/"
+    cp /usr/share/common-licenses/LGPL-2 "$iso/licenses/"
+fi
 install -m 755 system/init "$root/init"
 install -m 755 system/fnd "$root/bin/fnd"
 cp system/live.bash "$root/lib/live.bash"
@@ -80,10 +116,10 @@ ln -s /proc/self/mounts "$root/etc/mtab"
 
 # Resolve dependencies against this kernel only. Flatten the ordered set so
 # PID 1 can load it with insmod, without udev or the host's modprobe rules.
-ln -s usr/lib "$sys/lib"
 depmod -b "$sys" "$release"
 while read -r driver _; do
     [[ -z $driver || $driver == \#* ]] && continue
+    if [[ $arch == x86 && $driver == ntfs3 ]]; then driver=fuse; fi
     modprobe --show-depends -C "$work/empty" -d "$sys" -S "$release" "$driver"
 done < boot/modules > "$work/deps"
 while read -r action path; do
@@ -106,20 +142,24 @@ done < "$work/deps"
 (cd "$root" && find . -print0 | sort -z | cpio --null -o -H newc --owner=0:0 --quiet) |
     gzip -n -9 > "$iso/boot/initrd.gz"
 
-# Embed the small subset of GRUB needed to locate and load the ISO.
-cp boot/grub.cfg "$iso/boot/grub/"
-common=(-c boot/early.cfg -p /boot/grub)
+# Distinct labels prevent GRUB from loading the other architecture's kernel
+# when both drives are attached.
+sed "s/@LABEL@/$label/g" boot/early.cfg > "$work/early.cfg"
+sed "s/@ARCH@/$arch/g" boot/grub.cfg > "$iso/boot/grub/grub.cfg"
+grub-script-check "$work/early.cfg"
+grub-script-check "$iso/boot/grub/grub.cfg"
+common=(-c "$work/early.cfg" -p /boot/grub)
 modules=(iso9660 part_gpt part_msdos normal linux search search_label test serial terminal echo)
 grub-mkimage "${common[@]}" -d "$grub/i386-pc" -O i386-pc-eltorito \
     -o "$iso/boot/bios.img" biosdisk "${modules[@]}"
-grub-mkimage "${common[@]}" -d "$grub/x86_64-efi" -O x86_64-efi \
-    -o "$work/BOOTX64.EFI" fat efi_gop "${modules[@]}"
+grub-mkimage "${common[@]}" -d "$grub/$efi" -O "$efi" \
+    -o "$work/$loader" fat efi_gop "${modules[@]}"
 esp=$work/efi.img
 mformat -i "$esp" -C -T 8192 ::
 mmd -i "$esp" ::EFI ::EFI/BOOT
-mcopy -i "$esp" "$work/BOOTX64.EFI" ::EFI/BOOT/
-image=fnd-x86_64.iso
-xorriso -as mkisofs -quiet -V FND_LIVE -R \
+mcopy -i "$esp" "$work/$loader" ::EFI/BOOT/
+image=fnd-$arch.iso
+xorriso -as mkisofs -quiet -V "$label" -R \
     --grub2-mbr "$grub/i386-pc/boot_hybrid.img" -partition_offset 16 \
     -b boot/bios.img --grub2-boot-info -no-emul-boot -boot-load-size 4 -boot-info-table \
     -append_partition 2 0xef "$esp" -appended_part_as_gpt \

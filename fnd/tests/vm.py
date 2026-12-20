@@ -75,7 +75,7 @@ class Console:
         return output
 
 
-def exercise(console, usb):
+def exercise(console, args):
     console.until(b"Serial console")
     console.send("s")
     boot = console.until(b"fnd /root > ", 90)
@@ -83,6 +83,13 @@ def exercise(console, usb):
     cmd = console.command
     cmd("help", "Live system")
     kernel = cmd("info", "Kernel     Linux")
+    expected_release = "-686 (i686-" if args.arch == "x86" else "-amd64 (x86_64-"
+    check(expected_release in kernel, f"wrong kernel for {args.arch}: {kernel}")
+    cpuinfo = cmd("cat /proc/cpuinfo", "vendor_id")
+    vendor = re.search(r"^vendor_id\s*:\s*(\S+)", cpuinfo, re.M).group(1)
+    if args.vendor:
+        check(vendor == args.vendor, f"expected {args.vendor}, saw {vendor}")
+    print(f"CPU {args.cpu} ({vendor})")
     print(kernel, flush=True)
     cmd("hostname fnd-test")
     cmd("hostname", "fnd-test")
@@ -106,7 +113,7 @@ def exercise(console, usb):
     cmd("mount /dev/vda ext4 wrong", "usage:")
     cmd("unknown", "unknown command")
     cmd("write 'broken", "unclosed quote")
-    medium = "sda" if usb else "sr0"
+    medium = "sda" if args.usb else "sr0"
     for _ in range(20):  # USB mass storage probes asynchronously.
         if medium in cmd("disks", "vda").split():
             break
@@ -116,9 +123,11 @@ def exercise(console, usb):
     cmd(f"ls /mnt/{medium}/source/fnd", "README.md")
     cmd("df", f"/mnt/{medium}")
     cmd(f"umount /mnt/{medium}")
-    drivers = cmd("filesystems", "ntfs3").split()
+    drivers = cmd("filesystems", "ext4").split()
     disks = cmd("disks", "vda").split()
     for letter, (fs, (driver, _)) in zip("abcd", FILESYSTEMS.items()):
+        if fs == "ntfs" and args.arch == "x86":
+            driver = "fuseblk"
         dev, target = f"/dev/vd{letter}", f"/mnt/vd{letter}"
         check(driver in drivers and f"vd{letter}" in disks, f"missing {driver} or {dev}")
         cmd(f"mount {dev} {fs} rw", f"{driver}, rw")
@@ -147,12 +156,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uefi", action="store_true", help="use OVMF instead of SeaBIOS")
     parser.add_argument("--usb", action="store_true", help="boot from a virtual USB stick")
-    parser.add_argument("--iso", type=Path, default=ROOT / "out/fnd-x86_64.iso")
+    parser.add_argument("--arch", choices=("x86", "x86_64"), default="x86_64")
+    parser.add_argument("--cpu", help="QEMU CPU model and optional feature overrides")
+    parser.add_argument("--vendor", help="verify this CPUID vendor string inside the guest")
+    parser.add_argument("--iso", type=Path)
     args = parser.parse_args()
+    ia32 = args.arch == "x86"
+    args.iso = args.iso or ROOT / "out" / f"fnd-{args.arch}.iso"
+    args.cpu = args.cpu or ("qemu32" if ia32 else "qemu64")
+    emulator = "qemu-system-i386" if ia32 else "qemu-system-x86_64"
     check(args.iso.is_file(), f"missing ISO: {args.iso}")
     with tempfile.TemporaryDirectory(prefix="fnd-vm-") as temp:
         directory = Path(temp)
-        command = ["qemu-system-x86_64", "-machine", "accel=tcg", "-m", "256",
+        command = [emulator, "-machine", "accel=tcg", "-cpu", args.cpu, "-m", "256",
                    "-display", "none", "-serial", "stdio", "-monitor", "none",
                    "-nic", "none", "-no-reboot"]
         if args.usb:
@@ -165,15 +181,16 @@ def main():
             command.extend(["-L", os.environ["QEMU_BIOS_DIR"]])
         if args.uefi:
             ovmf = Path(os.environ.get("OVMF_DIR", "/usr/share/OVMF"))
+            prefix = "OVMF32" if ia32 else "OVMF"
             nvram = directory / "vars.fd"
-            shutil.copyfile(ovmf / "OVMF_VARS_4M.fd", nvram)
-            command += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={ovmf}/OVMF_CODE_4M.fd",
+            shutil.copyfile(ovmf / f"{prefix}_VARS_4M.fd", nvram)
+            command += ["-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={ovmf}/{prefix}_CODE_4M.fd",
                         "-drive", f"if=pflash,unit=1,format=raw,file={nvram}"]
         command.extend(make_drives(directory))
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT) as vm:
             try:
-                exercise(Console(vm), args.usb)
+                exercise(Console(vm), args)
             finally:
                 if vm.poll() is None:
                     vm.kill()

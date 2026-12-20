@@ -15,6 +15,7 @@ live_help() {
 
 mount_disk() {
     local device=$1 fs=$2 mode=${3-ro} target flags path driver options
+    local -a mount_cmd
     [[ $device =~ ^/dev/[a-zA-Z0-9_-]+$ && -b $device ]] ||
         { fnd_error 'specify a block device from /dev'; return; }
     [[ $mode == ro || $mode == rw ]] || { usage 'mount DEVICE TYPE [ro|rw]'; return; }
@@ -28,9 +29,15 @@ mount_disk() {
         *) fnd_error 'unsupported filesystem'; return ;;
     esac
     target=/mnt/${device##*/}
+    if [[ $fs == ntfs3 && -x /bin/ntfs-3g ]]; then
+        # i686 uses the FUSE driver. Never replay a dirty NTFS journal here.
+        mount_cmd=(/bin/ntfs-3g -o "$flags,norecover")
+    else
+        mount_cmd=(/bin/busybox mount -i -t "$fs" -o "$flags")
+    fi
     # mkdir refuses an existing path, including a symlink or an active mount.
     /bin/busybox mkdir -- "$target" || return
-    if ! /bin/busybox mount -i -t "$fs" -o "$flags" "$device" "$target"; then
+    if ! "${mount_cmd[@]}" "$device" "$target"; then
         /bin/busybox rmdir -- "$target"
         fnd_error "mount failed for $device"
         return
