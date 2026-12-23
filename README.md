@@ -112,7 +112,7 @@ public class Box<T> {
 }
 
 public class main(@self) {
-    let box:Box<Int> = new Box<Int>(42);
+    let box:Box<Int> = new Box(42);
     println(box.get());
 }
 ```
@@ -124,9 +124,11 @@ assignments are checked at runtime. Uninitialized fields start as runtime null.
 Parameterized variable declarations, ordinary assignments with a known
 parameterized type, and conditional bindings check the instance's type
 arguments. Like existing Payjar functions, method parameter and return
-annotations are not a full static type checker. Type argument inference,
-generic functions, bounds, and constructing type parameters inside a method
-are not supported.
+annotations are not a full static type checker. When a generic class is
+constructed without explicit type arguments, the declared variable type
+provides them (for example, `let box:Box<Int> = new Box(42);`). Generic
+functions, bounds, and constructing type parameters inside a method are not
+supported.
 
 ### Rust-style match
 
@@ -196,7 +198,7 @@ Neither spelling is an equality or truthiness test: zero is a valid Int.
 The binding exists only inside the successful branch, can shadow an outer
 variable, and is also supported in `else if` conditions. A failed type match
 falls through to the next branch. The supported types include primitive
-types, `Any`, `Array`, typed lists (e.g. `Int*`), named classes and enum types.
+types, `Array`, typed lists (e.g. `Int*`), named classes and enum types.
 An empty list satisfies any typed-list element constraint. Payjar represents
 boolean literals as integers (0/1) and the existing lowercase `null` literal
 as integer zero; `Null` matches an actual runtime null value, not integer zero.
