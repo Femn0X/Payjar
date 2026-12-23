@@ -49,3 +49,20 @@ fn generic_types_reject_wrong_arguments_values_and_visibility() {
     let err = Payjar::new().run_statements("public class Bad<T,T> {}").unwrap_err();
     assert_eq!(err.kind, PayjarErrorKind::Parse);
 }
+
+#[test]
+fn println_uses_public_fmt_method_for_objects() {
+    let source = r#"
+        public class Box<T> {
+            private val:T;
+            public func init(v:T) -> Null { self.val = v; }
+            public func fmt() -> String {
+                return `Box<${typeOf(self.val)}>=${self.val}`;
+            }
+        }
+        let a:Any = new Box<Any>(9+8i);
+        println(a);
+    "#;
+    let output = Payjar::new().run_statements(source).unwrap();
+    assert_eq!(output.stdout, "Box<complex>=9+8i\\n");
+}
