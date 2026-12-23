@@ -786,7 +786,6 @@ fn value_matches_declared_type(value: &Value, expected: &str) -> bool {
         };
     }
     match expected {
-        "Any" => true,
         "Int" => matches!(value, Value::Int(_)),
         "Float" => matches!(value, Value::Float(_)),
         "Str" | "String" => matches!(value, Value::Str(_)),
