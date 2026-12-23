@@ -12,11 +12,34 @@ pub fn to_str(a: NodeType) -> String {
     format!("{:#?}", a)
 }
 
+/// Split a parameterized type into its class name and top-level arguments.
+/// Nested generic arguments (for example Box<Str> inside Pair<Int, Box<Str>>)
+/// are kept intact.
+fn split_generic_type(ty: &str) -> Option<(String, Vec<String>)> {
+    let open = ty.find('<')?;
+    if !ty.ends_with('>') { return None; }
+    let class_name = ty[..open].to_owned();
+    let inner = &ty[open + 1..ty.len() - 1];
+    let mut arguments = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (index, ch) in inner.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                arguments.push(inner[start..index].to_owned());
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    arguments.push(inner[start..].to_owned());
+    Some((class_name, arguments))
+}
+
 fn check_node_type(expected_type: &str, node: &AstNode) -> bool {
     let base_type = expected_type.trim_end_matches('*');
-    if base_type == "Any" {
-        return true;
-    }
     match node.typ {
         NodeType::Int => base_type == "Int",
         NodeType::Float => base_type == "Float",
@@ -896,7 +919,17 @@ impl Parser {
         self.eat(TokenType::Colon);
         let var_type = self.parse_type();
         self.eat(TokenType::Equal);
-        let val = self.parse_expression();
+        let mut val = self.parse_expression();
+
+        // Infer omitted `new Box(...)` type arguments from the declared target
+        // type, e.g. `let box:Box<Int> = new Box(12);`.
+        if val.typ == NodeType::ObjectCreation && val.params.is_empty() {
+            if let Some((expected_class, arguments)) = split_generic_type(&var_type) {
+                if val.name.as_deref() == Some(expected_class.as_str()) {
+                    val.params = arguments;
+                }
+            }
+        }
 
         if !check_node_type(&var_type, &val) {
             super::sdk::fail(format!("TypeError: Variable '{}' declared as '{}' but assigned incompatible expression", name, var_type));

@@ -36,7 +36,7 @@ fn if_let_supports_both_spellings_and_else_if() {
         println(x);
         if (let x:Int = "text") { println("wrong"); }
         else if (let x:String == "text") { println(x); }
-        else if (let x:Any == sqrt(-1)) { println("wrong"); }
+        else if (let x:UnknownType == sqrt(-1)) { println("wrong"); }
         if (let xs:Int* = [1, 2]) { println(len(xs)); }
         if (let xs:Int* = [1, "wrong"]) { println("wrong"); }
         else { println("fallback"); }
