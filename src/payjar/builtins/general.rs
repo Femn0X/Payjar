@@ -23,8 +23,8 @@ pub fn eval_builtin_or_func(
         "toFloat" => { need!(args,1); Value::Float(args[0].as_float()) }
         "toComplex" => { need!(args,2); Value::Comp(Complex::new(args[0].as_float(), args[1].as_float())) }
         "pow" => eval_math_builtin(name, args),
-        "print"   => { if args.len()>1{crate::payjar::sdk::fail(format!("print() 0-1 arg"));} if let Some(v)=args.get(0){v.print();} Value::Null }
-        "println" => { if args.len()>1{crate::payjar::sdk::fail(format!("println() 0-1 arg"));} if let Some(v)=args.get(0){v.print();} pj_println!(); Value::Null }
+        "print"   => { if args.len()>1{crate::payjar::sdk::fail(format!("print() 0-1 arg"));} if let Some(v)=args.get(0){print_display_value(env, v);} Value::Null }
+        "println" => { if args.len()>1{crate::payjar::sdk::fail(format!("println() 0-1 arg"));} if let Some(v)=args.get(0){print_display_value(env, v);} pj_println!(); Value::Null }
         "len"     => { need!(args,1); match &args[0]{ #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))] Value::Foreign(r)=>r.len(), Value::Str(s)=>Value::Int(s.chars().count() as i64), Value::List(l)=>Value::Int(l.borrow().len() as i64), _=>Value::Int(0) } }
         "strLen" | "charAt" | "strSlice" | "strContains" | "strReplace" | "strSplit" | "strTrim" | "strUpper" | "strLower" | "strStartsWith" | "strEndsWith" => string_builtin(name, args),
         #[cfg(all(feature = "native-host", not(target_family = "wasm")))]
@@ -59,6 +59,26 @@ pub fn eval_builtin_or_func(
             crate::payjar::sdk::fail(format!("Runtime Error: Undefined function '{}'", name));
         }
     }
+}
+
+/// Print an object through its public, synchronous, zero-argument `fmt()` method
+/// when it defines one. Keep `Value::print` as the fallback so existing object
+/// output remains unchanged for classes without a formatter.
+fn print_display_value(env: &mut Env, value: &Value) {
+    if let Value::Object(object) = value {
+        let formatter = object.borrow().find_method("fmt").cloned();
+        if let Some(method) = formatter.filter(|method| {
+            !method.is_private()
+                && !method.is_async()
+                && method.is_method()
+                && method.params.as_slice() == ["self"]
+        }) {
+            let formatted = call_func_with_vals(env, &method, Vec::new(), Some(Rc::clone(object)));
+            formatted.print();
+            return;
+        }
+    }
+    value.print();
 }
 
 fn visible_names(env: &Env, args: Vec<Value>) -> Value {
