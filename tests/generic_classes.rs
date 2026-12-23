@@ -60,9 +60,29 @@ fn println_uses_public_fmt_method_for_objects() {
                 return `Box<${typeOf(self.val)}>=${self.val}`;
             }
         }
-        let a:Any = new Box<Any>(9+8i);
+        let a:Box<Complex> = new Box(9+8i);
         println(a);
     "#;
     let output = Payjar::new().run_statements(source).unwrap();
     assert_eq!(output.stdout, "Box<complex>=9+8i\n");
+}
+
+#[test]
+fn generic_type_arguments_are_inferred_from_the_declared_type() {
+    let output = Payjar::new().run_statements(&format!(r#"{BOX}
+        let box:Box<Int> = new Box(12);
+        println(box.get());
+    "#)).unwrap();
+    assert_eq!(output.stdout, "12\\n");
+
+    let error = Payjar::new().run_statements(&format!(r#"{BOX}
+        let box:Box<Int> = new Box("wrong");
+    "#)).unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Runtime);
+}
+
+#[test]
+fn any_is_not_a_supported_payjar_type() {
+    let error = Payjar::new().run_statements("let value:Any = 1;").unwrap_err();
+    assert_eq!(error.kind, PayjarErrorKind::Parse);
 }
