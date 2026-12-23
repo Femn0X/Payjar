@@ -495,7 +495,7 @@ use remote references, preserving identity within the same worker. Payjar lists
 and string-keyed maps are passed by value. Remote objects support attribute and
 index access/assignment, method calls, length, and lazy iteration.
 `typeOf` returns `foreign` for handles and `bool` for foreign booleans.
-Use `Any` for dynamically typed results. Dotted imports use the adapter's
+Foreign runtime values are represented by opaque handles. Dotted imports use the adapter's
 submodule naming convention.
 
 This is not a security sandbox: package installation and execution can run
