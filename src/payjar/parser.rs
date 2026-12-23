@@ -891,12 +891,7 @@ impl Parser {
             TokenType::Str => "Str".to_owned(),
             TokenType::Null => "Null".to_owned(),
             TokenType::ComplexType => "Complex".to_owned(),
-            TokenType::Identifier => {
-                if token.value == "Any" {
-                    super::sdk::fail("TypeError: Any is not a supported type".into());
-                }
-                token.value.clone()
-            },
+            TokenType::Identifier => token.value.clone(),
             _ => super::sdk::fail(format!("TypeError: {:?} is not a valid type", token.value)),
         };
         let is_null = token.typ == TokenType::Null;
