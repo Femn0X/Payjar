@@ -64,5 +64,5 @@ fn println_uses_public_fmt_method_for_objects() {
         println(a);
     "#;
     let output = Payjar::new().run_statements(source).unwrap();
-    assert_eq!(output.stdout, "Box<complex>=9+8i\\n");
+    assert_eq!(output.stdout, "Box<complex>=9+8i\n");
 }
