@@ -32,7 +32,8 @@
     "virtualWorkspaces": false
   },
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "check": "node --check extension.js && node --check project.js && npm test"
   },
   "contributes": {
     "languages": [
@@ -103,6 +104,21 @@
           "command": "payjar.runCode",
           "when": "editorLangId == payjar && isWorkspaceTrusted",
           "group": "navigation"
+        },
+        {
+          "command": "payjar.checkProject",
+          "when": "editorLangId == payjar && isWorkspaceTrusted",
+          "group": "navigation@2"
+        },
+        {
+          "command": "payjar.buildProject",
+          "when": "editorLangId == payjar && isWorkspaceTrusted",
+          "group": "navigation@3"
+        },
+        {
+          "command": "payjar.testProject",
+          "when": "editorLangId == payjar && isWorkspaceTrusted",
+          "group": "navigation@4"
         }
       ]
     },
@@ -116,7 +132,13 @@
           "description": "Leave empty to discover a Cargo-built Payjar executable in the trusted workspace, then Payjar/PJC on PATH. Set an absolute executable path or command name to override; do not include arguments."
         }
       }
-    }
+    },
+    "snippets": [
+      {
+        "language": "payjar",
+        "path": "./snippets/payjar.json"
+      }
+    ]
   },
   "icon": "icons/payjar.png"
 }
