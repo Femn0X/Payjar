@@ -1,7 +1,7 @@
 name: VS Code extension
 on:
   push:
-    branches: [main]
+    branches: [main, "codex/**"]
     paths: ['extension/**', '.github/workflows/vscode-extension.yml']
   pull_request:
     paths: ['extension/**', '.github/workflows/vscode-extension.yml']
@@ -9,7 +9,29 @@ on:
 permissions:
   contents: read
 jobs:
-  test-and-package:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      - run: npm run check
+
+  package:
+    name: Package VSIX
+    needs: test
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -19,9 +41,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm ci
-      - run: npm test
-      - run: node --check extension.js
       - run: npx --yes @vscode/vsce@3 package --no-dependencies
       - uses: actions/upload-artifact@v4
         with:
