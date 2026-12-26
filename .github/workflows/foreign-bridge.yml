@@ -2,7 +2,7 @@ name: Foreign runtime bridge
 on:
   pull_request: {}
   push:
-    branches: [main]
+    branches: [main, "codex/**"]
   workflow_dispatch: {}
 jobs:
   integration:

@@ -14,6 +14,10 @@ test('manifest references existing language assets and a valid entry point', asy
         if (file.endsWith('.json')) JSON.parse(await fs.readFile(path.resolve(root, file), 'utf8'));
     }
     assert.ok(manifest.contributes.languages[0].extensions.includes('.pj'));
+    assert.ok(manifest.contributes.snippets.some(x => x.language === 'payjar'));
+    const snippets = JSON.parse(await fs.readFile(path.join(root, 'snippets/payjar.json'), 'utf8'));
+    assert.ok(snippets['Payjar entry point']);
+    assert.ok(manifest.contributes.commands.some(x => x.command === 'payjar.testProject'));
     const png = await fs.readFile(path.join(root, manifest.icon));
     assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
     assert.ok(png.readUInt32BE(16) >= 128 && png.readUInt32BE(20) >= 128);

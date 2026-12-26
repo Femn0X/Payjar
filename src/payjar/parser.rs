@@ -492,20 +492,12 @@ impl Parser {
                         }
                         let varexpr: String = chars[vstart..i].iter().collect();
                         i += 1;
-                        let part_node = if let Some(dot_pos) = varexpr.find('.') {
-                            let obj_n = &varexpr[..dot_pos];
-                            let mem_n = &varexpr[dot_pos + 1..];
-                            let mut obj_node = AstNode::new(NodeType::VarAccess);
-                            obj_node.name = Some(obj_n.to_string());
-                            let mut ma = AstNode::new(NodeType::MemberAccess);
-                            ma.object = Some(Box::new(obj_node));
-                            ma.name = Some(mem_n.to_string());
-                            ma
-                        } else {
-                            let mut va = AstNode::new(NodeType::VarAccess);
-                            va.name = Some(varexpr);
-                            va
-                        };
+                        // Interpolations are full Payjar expressions, not just
+                        // variable/member names (e.g. ${typeOf(self.value)}).
+                        // Reuse the normal expression parser so calls, nested
+                        // member access, operators, and literals behave identically.
+                        let part_node = Parser::new(super::lexer::tokenize(&varexpr))
+                            .parse_expression_fragment();
                         n.template_parts.push(part_node);
                     } else if i < len {
                         buf.push(chars[i]);
@@ -862,6 +854,13 @@ impl Parser {
             left = n;
         }
         left
+    }
+
+    /// Parse one standalone expression (used by template interpolation).
+    pub(crate) fn parse_expression_fragment(&mut self) -> AstNode {
+        let expression = self.parse_expression();
+        self.eat(TokenType::Eof);
+        expression
     }
 
     fn parse_type_arguments(&mut self) -> Vec<String> {

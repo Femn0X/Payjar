@@ -1,0 +1,62 @@
+{
+  "Payjar entry point": {
+    "prefix": "pjmain",
+    "body": [
+      "import \"examples/helpers.pj\";",
+      "",
+      "public class main(@self) {",
+      "  println(\"Hello, World!\");",
+      "}"
+    ],
+    "description": "Create a Payjar main entry point"
+  },
+  "Payjar class": {
+    "prefix": "pjclass",
+    "body": [
+      "public class ${1:Name}(@self) {",
+      "  public func init(self) -> Null {",
+      "    $0",
+      "  }",
+      "}"
+    ],
+    "description": "Create a Payjar class"
+  },
+  "Payjar function": {
+    "prefix": "pjfunc",
+    "body": [
+      "func ${1:name}(${2:args}) -> ${3:Null} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Create a Payjar function"
+  },
+  "Payjar conditional": {
+    "prefix": "pjif",
+    "body": [
+      "if (${1:condition}) {",
+      "  $0",
+      "}"
+    ],
+    "description": "Create a conditional block"
+  },
+  "Payjar loop": {
+    "prefix": "pjfor",
+    "body": [
+      "for ${1:item} in ${2:items} {",
+      "  $0",
+      "}"
+    ],
+    "description": "Create a for loop"
+  },
+  "Payjar try/catch": {
+    "prefix": "pjtry",
+    "body": [
+      "try {",
+      "  ${1:// code}",
+      "} except (${2:error}) {",
+      "  $0",
+      "}"
+    ],
+    "description": "Create exception handling"
+  }
+}

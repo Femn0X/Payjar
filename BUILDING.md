@@ -1,79 +1,96 @@
-# Building Payjar for Windows & macOS
+# Building Payjar
 
-Payjar needs Rust **edition 2024** (Rust 1.85+) to compile at all — several
-of its dependencies (egui's clipboard backend, etc.) require it too. There's
-no way to get that toolchain onto a locked-down sandbox, and there's no way
-to legitimately cross-compile a macOS binary from Linux without Apple's SDK.
-The correct, actually-working fix is to let GitHub's own Windows and macOS
-runners build the binaries natively — which is exactly what `.github/workflows/build.yml`
-in this bundle does.
+Payjar uses Rust (edition 2024), with separate workflows for the native runtime,
+WebAssembly SDK, browser IDE, Android app, and VS Code extension. Build artifacts
+are produced by GitHub Actions so each platform is compiled on its native runner.
 
-## One-time setup
+## Native CLI
 
-1. Copy `.github/workflows/build.yml` into your Payjar repo (same relative
-   path), and merge `.gitignore` into your existing one — yours currently
-   has leftover `<<<<<<< HEAD` / `=======` / `>>>>>>>` conflict markers in it
-   from an old merge, so `git status` will look confusing until that's
-   cleaned up.
+Install the stable Rust toolchain and the platform's native build prerequisites.
 
-2. **Stop tracking the pre-built binary.** Your upload includes a compiled
-   `Payjar` executable (Linux ELF, ~11 MB) committed straight into the repo.
-   Build artifacts shouldn't live in git — they bloat the repo and go stale.
-   ```bash
-   git rm --cached Payjar
-   ```
-   (the new `.gitignore` already excludes `/target/` and `dist/` so future
-   local builds won't get committed either.)
+```sh
+cargo build --release
+cargo test --all-targets
+```
 
-3. Push to GitHub:
-   ```bash
-   git add -A
-   git commit -m "Add CI build workflow for Windows/macOS"
-   git remote add origin https://github.com/<you>/Payjar.git   # if not already
-   git push -u origin main
-   ```
+The native build workflow produces:
 
-## Getting binaries
+- Linux x86_64 tarball
+- Windows x86_64 and ARM64 ZIP archives
+- macOS universal (Apple Silicon + Intel) ZIP archive
+- Assembly ABI smoke tests for x86, x86_64, ARM, AArch64 and RISC-V 64
 
-- **Every push to `main`** triggers a build on both Windows and macOS
-  runners (quick sanity check — did it compile?). You can watch it under
-  the repo's **Actions** tab, and download the zipped binaries from the
-  "Artifacts" section of that run even without a tag.
+See `.github/workflows/build.yml`. Pushes and pull requests run the build/test
+matrix; release publication is a separate, manually dispatched and gated step.
 
-- **Tagged releases**: first follow [the release checklist](docs/RELEASE_CHECKLIST.md)
-  and confirm all nine workflows (including Security) pass on the reviewed main
-  commit. Create the tag matching Cargo.toml, then explicitly dispatch the build:
+## Browser IDE and WebAssembly runtime
 
-  ```bash
-  git tag v1.5.1-1
-  git push origin v1.5.1-1
-  gh workflow run build.yml --ref v1.5.1-1 -f publish_release=true
-  ```
+The React IDE deliberately uses the Rust WebAssembly runtime; it has no fallback
+interpreter. From the repository root:
 
-  The tag push alone only produces CI artifacts. The manually dispatched job
-  creates a draft GitHub Release after the exact-commit checks pass; review
-  and publish it manually. The draft includes Windows x86_64 and ARM64, macOS
-  universal and the verified SDK distribution.
+```sh
+rustup toolchain install nightly --component rust-src --target wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.129 --locked
+RUSTFLAGS='-Cpanic=unwind -Cllvm-args=-wasm-use-legacy-eh=false' \
+  cargo +nightly build -Zbuild-std=std,panic_unwind \
+  --manifest-path bindings/wasm/Cargo.toml \
+  --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --out-dir bindings/wasm/pkg-web \
+  bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+wasm-bindgen --target nodejs --out-dir bindings/wasm/pkg-node \
+  bindings/wasm/target/wasm32-unknown-unknown/release/payjar_wasm.wasm
+node bindings/wasm/build-npm.mjs
+cd react-ide
+npm ci
+npm run build
+```
 
-## What "working" means here, honestly
-
-- **Windows**: builds with the stock MSVC toolchain GitHub provides — no
-  gotchas expected. `rusqlite`'s bundled SQLite and `eframe`'s GUI windows
-  both compile fine there.
-- **macOS**: same — the workflow ad-hoc-signs the binary so Gatekeeper
-  doesn't flat-out refuse to run it, but since it isn't signed with a paid
-  Apple Developer ID, first-time users will still get one "unidentified
-  developer" warning in System Settings → they right-click → Open once.
-  Real notarization removes that, but requires an Apple Developer
-  account ($99/yr) — say the word if you want that added later.
-- The current CI builds do not use tracked Cargo.lock files. Cargo Audit
-  generates and checks dependency resolutions; for reproducible builds, track
-  the lockfiles and use `--locked` in build and audit workflows.
+The React IDE workflow also runs the production build in Chromium and uploads
+the browser distribution as an artifact. Monaco Editor and its workers are
+bundled locally; no CDN is needed to initialize the editor.
 
 ## Android
 
-Skipped for now per your call — flagging for later: `eframe`'s GUI layer
-(used for `gui.alert/confirm/prompt`) defaults to a desktop windowing
-backend, so an Android build isn't a simple recompile — it needs the
-`android-activity` backend, an `AndroidManifest.xml`, and packaging via
-`cargo apk` or `cargo-ndk`. Happy to scope that out whenever you're ready.
+The Android workflow builds the web assets, syncs Capacitor, and produces an
+unsigned release AAB:
+
+```sh
+cd react-ide
+npm ci
+npm run build
+npx cap sync android
+cd android
+./gradlew bundleRelease
+```
+
+GitHub Actions uploads the unsigned bundle. Signing is a separate manual
+workflow dispatch and requires the repository's Android upload-key secrets
+and the protected `android-release` environment. Never commit signing keys.
+
+## VS Code extension
+
+```sh
+cd extension
+npm ci
+npm run check
+npx --yes @vscode/vsce@3 package --no-dependencies
+```
+
+The extension workflow tests on Linux, Windows and macOS, then packages a
+platform-independent VSIX. The extension includes `.pj` syntax highlighting,
+project commands, and starter snippets. Native execution requires a trusted
+workspace and a locally installed or built Payjar CLI; the extension does not
+download or execute a binary automatically.
+
+## Other validation workflows
+
+- `.github/workflows/sdk-native-bindings.yml`: native C/Python SDK tests
+- `.github/workflows/sdk-portability.yml`: headless Rust SDK and WebAssembly compile checks
+- `.github/workflows/sdk-wasi.yml`: experimental WASI build and smoke tests
+- `.github/workflows/foreign-bridge.yml`: language bridge integration tests
+- `.github/workflows/pjpm.yml`: package-manager tests and native autosync checks
+- `.github/workflows/security.yml`: dependency and repository security checks
+
+The CI workflows are the source of truth for supported targets and release
+artifacts. Check the Actions tab for the exact result and artifact list for a
+specific commit.

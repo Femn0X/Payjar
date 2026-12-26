@@ -8,7 +8,8 @@ Official editor support maintained alongside the Rust Payjar runtime in the main
 
 - Syntax highlighting for `.pj` files, including asynchronous code, exceptions and complex numbers.
 - Bracket matching, comments, auto-closing pairs, indentation and region folding.
-- Run, check, build and test a Payjar project in the integrated terminal.
+- Run, check, build and test a Payjar project in the integrated terminal. Run/check/build/test actions are also available from the editor title when a `.pj` file is active.
+- Starter snippets for entry points, classes, functions, conditionals, loops and exception handling.
 - Run a named binary from `config.toml` or open the native REPL.
 
 ## Usage

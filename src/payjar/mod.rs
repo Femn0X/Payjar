@@ -871,6 +871,59 @@ fn run_if_branch(
     Signal::None
 }
 
+// Format values for language-level print statements. Objects may opt in to a
+// public zero-argument fmt() method; keep the fallback representation for
+// objects without one and bound recursive container formatting.
+fn format_print_value(env: &mut Env, value: &Value, depth: usize) -> String {
+    if depth >= 64 { return value.to_string_repr(); }
+    match value {
+        Value::Object(object) => {
+            let (class_name, formatter) = {
+                let borrowed = object.borrow();
+                (borrowed.class_name.clone(),
+                 borrowed.find_method("fmt").filter(|method| !method.is_private()).cloned())
+            };
+            if let Some(method) = formatter {
+                match call_func_with_vals(env, &method, Vec::new(), Some(Rc::clone(object))) {
+                    Value::Str(text) => text,
+                    other => other.to_string_repr(),
+                }
+            } else {
+                format!("<{} object>", class_name)
+            }
+        }
+        Value::List(list) => {
+            let values = list.borrow().clone();
+            let items = values.iter().map(|item| match item {
+                Value::Str(text) => format!("'{}'", text),
+                other => format_print_value(env, other, depth + 1),
+            }).collect::<Vec<_>>();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Map(map) => {
+            let mut entries = map.borrow().iter()
+                .map(|(key, item)| (key.clone(), item.clone()))
+                .collect::<Vec<_>>();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            let pairs = entries.iter().map(|(key, item)| {
+                let rendered = match item {
+                    Value::Str(text) => format!("'{}'", text),
+                    other => format_print_value(env, other, depth + 1),
+                };
+                format!("'{}': {}", key, rendered)
+            }).collect::<Vec<_>>();
+            format!("{{{}}}", pairs.join(", "))
+        }
+        Value::Str(text) => text.clone(),
+        Value::Null => "null".to_string(),
+        other => other.to_string_repr(),
+    }
+}
+
+// ============================================================
+// STATEMENT VISITOR
+// ============================================================
+
 // ============================================================
 // STATEMENT VISITOR
 // ============================================================
@@ -881,12 +934,12 @@ fn visit_stmt(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObjec
     match node.typ {
         NodeType::Print => {
             let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            v.print(); pj_println!();
+            pj_println!("{}", format_print_value(env, &v, 0));
             Signal::None
         }
         NodeType::Perror => {
             let v = eval(env, node.expr.as_ref().unwrap(), self_obj);
-            v.perror();
+            pj_eprint!("{}", format_print_value(env, &v, 0));
             Signal::None
         }
         NodeType::VarDecl => {

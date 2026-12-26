@@ -4,7 +4,7 @@ name: Build Payjar (Windows + macOS + Linux)
 # GitHub Release publication requires a separate explicit dispatch and review gate.
 on:
   push:
-    branches: [main]
+    branches: [main, "codex/**"]
     tags: ["v*"]
   pull_request:
     branches: [main, sdk/native-runtime-foundation]
