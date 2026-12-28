@@ -202,7 +202,11 @@ fn eval_binary(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObje
         match op {
             "==" => return Value::Int(if equal { 1 } else { 0 }),
             "!=" => return Value::Int(if equal { 0 } else { 1 }),
-            _ => runtime_error(format!("Unsupported foreign object operator '{op}'")),
+            _ => {
+                if let Value::Foreign(remote) = &lv { return remote.binary(op, &rv, false); }
+                if let Value::Foreign(remote) = &rv { return remote.binary(op, &lv, true); }
+                runtime_error(format!("Unsupported foreign object operator '{op}'"))
+            }
         }
     }
     let is_comp = matches!(lv, Value::Comp(_)) || matches!(rv, Value::Comp(_));
