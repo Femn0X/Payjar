@@ -89,7 +89,6 @@ fn any_is_no_longer_a_wildcard_type_argument() {
     assert_eq!(error.kind, PayjarErrorKind::Runtime);
 }
 
-
 #[test]
 fn type_of_reports_user_class_names_and_array_literals() {
     let output = Payjar::new().run_statements(r#"
@@ -99,5 +98,5 @@ fn type_of_reports_user_class_names_and_array_literals() {
         println(typeOf([]));
         println(typeOf({}));
     "#).unwrap();
-    assert_eq!(output.stdout, "Point\\nArray\\nArray\\n");
+    assert_eq!(output.stdout, "Point\nArray\nArray\n");
 }
