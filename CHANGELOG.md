@@ -7,22 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ---
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-28
+
+### Added
+
+- Implement Python special-method interoperability for foreign objects, including `str`, `repr`, arithmetic, comparisons, bitwise operators and shifts.
+- Add GitHub Actions CI for Rust tests, native CLI builds and foreign-runtime end-to-end tests.
+
 ### Changed
 
-- Make `typeOf` return the concrete class name for user-defined object instances instead of the generic `object` label.
-- Report Payjar list values, including empty and populated array literals, as `Array` through `typeOf`.
+- Update the crate/package version to `1.5.3`.
 
 ### Tests
 
-- Add regression coverage for `typeOf` with user-defined classes and array literals.
-
-
-### Privacy
-
-- Bundle Monaco Editor and its workers locally instead of using a CDN.
-- Disable Android automatic backups and exclude app data from Android 12+ device-transfer rules.
-- Add a local-workspace deletion control and update the website/in-app privacy notice. Studio remains account-free, ad-free and without analytics or cloud project storage.
-- Test local editor initialization, third-party network requests, workspace deletion and backup configuration in CI.
+- Add Python `decimal.Decimal` end-to-end coverage for string conversion, representation, arithmetic and comparisons.
+- Run Rust and foreign-runtime checks in GitHub Actions.
 
 ## [1.5.1-2] - 2026-12-08 (release preparation)
 
@@ -96,7 +95,7 @@ Version 1.5.0 changed Payjar from a tree walking Interpreter to a JIT Interprete
 - top-level `def`/`class` (and `public class`) definitions are now allowed outside of `main`, in any order, before or after it
 - class names can be used as variable/parameter/field types, Java-style, e.g. `let r:Rect = new Rect(10, 10);`
 - package files (`package foo;`) can now `import` built-in modules (`math`, `net`, `gui`, `io`, `sqlite3`, `random`, `regex`, `os`, `sys`) and use them directly
-- template string interpolation (`` `${...}` ``) now evaluates full expressions — function calls, indexing, arithmetic, etc. (e.g. `` `${square(4)}` ``, `` `${result["key"]}` ``) — not just bare variable/field names
+- template string interpolation (`${...}`) now evaluates full expressions — function calls, indexing, arithmetic, etc. (e.g. `${square(4)}`, `${result["key"]}`) — not just bare variable/field names
 
 ## Removed
 
@@ -160,7 +159,7 @@ Version 1.5.0 changed Payjar from a tree walking Interpreter to a JIT Interprete
 ### Added
 
 - `for-in` and `for-range` loops for iterating over lists and ranges
-- Template string support using backticks (`` ` ``) with embedded expressions
+- Template string support using backticks (``` `${...}` ```) with embedded expressions
 - Package loading logic (`pjrt`) capable of scanning directories for `.pj` files
 - `readi` and `readf` built-ins for integer/float input
 - Object field access and method lookup improvements
