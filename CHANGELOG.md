@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ---
 ## [Unreleased]
 
+### Changed
+
+- Make `typeOf` return the concrete class name for user-defined object instances instead of the generic `object` label.
+- Report Payjar list values, including empty and populated array literals, as `Array` through `typeOf`.
+
+### Tests
+
+- Add regression coverage for `typeOf` with user-defined classes and array literals.
+
+
 ### Privacy
 
 - Bundle Monaco Editor and its workers locally instead of using a CDN.
