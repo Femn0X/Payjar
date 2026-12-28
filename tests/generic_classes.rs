@@ -92,7 +92,7 @@ fn any_is_no_longer_a_wildcard_type_argument() {
 #[test]
 fn type_of_reports_user_class_names_and_array_literals() {
     let output = Payjar::new().run_statements(r#"
-        public class Point {}
+        public class Point() {}
         let point:Point = new Point();
         println(typeOf(point));
         println(typeOf([]));
