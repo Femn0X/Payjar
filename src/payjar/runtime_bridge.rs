@@ -492,6 +492,13 @@ impl Remote {
         self.value(json!({"op":"index_set","key":self.encode(key),"value":self.encode(value)}));
     }
     pub fn len(&self) -> Value { self.value(json!({"op":"len"})) }
+    pub fn repr(&self) -> String {
+        self.request(json!({"op":"repr"})).ok().and_then(|j| j.as_str().map(str::to_owned))
+            .unwrap_or_else(|| format!("<foreign object #{}>", self.id))
+    }
+    pub fn binary(&self, op: &str, other: &Value, reflected: bool) -> Value {
+        self.value(json!({"op":"binary","operator":op,"value":self.encode(other),"reflected":reflected}))
+    }
     pub fn display(&self) -> String {
         self.request(json!({"op":"display"})).ok().and_then(|j| j.as_str().map(str::to_owned))
             .unwrap_or_else(|| format!("<foreign object #{}>", self.id))
