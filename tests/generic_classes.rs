@@ -96,7 +96,7 @@ fn type_of_reports_user_class_names_and_array_literals() {
         let point:Point = new Point();
         println(typeOf(point));
         println(typeOf([]));
-        println(typeOf({}));
+        println(typeOf([1, 2]));
     "#).unwrap();
     assert_eq!(output.stdout, "Point\nArray\nArray\n");
 }
