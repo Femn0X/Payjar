@@ -3,6 +3,7 @@ import importlib
 import json
 import math
 import os
+import operator
 import sys
 import traceback
 
@@ -258,6 +259,32 @@ def execute(q):
         return encode(len(obj))
     if op == "display":
         return str(obj)
+    if op == "repr":
+        return repr(obj)
+    if op == "binary":
+        methods = {
+            "+": ("__add__", "__radd__"), "-": ("__sub__", "__rsub__"),
+            "*": ("__mul__", "__rmul__"), "/": ("__truediv__", "__rtruediv__"),
+            "//": ("__floordiv__", "__rfloordiv__"), "%": ("__mod__", "__rmod__"),
+            "**": ("__pow__", "__rpow__"), "@": ("__matmul__", "__rmatmul__"),
+            "&": ("__and__", "__rand__"), "|": ("__or__", "__ror__"),
+            "^": ("__xor__", "__rxor__"), "<<": ("__lshift__", "__rlshift__"),
+            ">>": ("__rshift__", "__rrshift__"), "==": ("__eq__", "__eq__"),
+            "!=": ("__ne__", "__ne__"), "<": ("__lt__", "__gt__"),
+            "<=": ("__le__", "__ge__"), ">": ("__gt__", "__lt__"),
+            ">=": ("__ge__", "__le__"),
+        }
+        pair = methods.get(q["operator"])
+        if pair is None:
+            raise TypeError("unsupported operator: " + q["operator"])
+        other = decode(q["value"])
+        first, second = pair if not q.get("reflected") else (pair[1], pair[0])
+        result = getattr(obj, first)(other)
+        if result is NotImplemented:
+            result = getattr(other, second)(obj)
+        if result is NotImplemented:
+            raise TypeError("unsupported operand type(s) for " + q["operator"])
+        return encode(result)
     raise ValueError("unknown bridge operation")
 
 for line in sys.stdin:
