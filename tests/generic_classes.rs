@@ -91,12 +91,11 @@ fn any_is_no_longer_a_wildcard_type_argument() {
 
 #[test]
 fn type_of_reports_user_class_names_and_array_literals() {
-    let output = Payjar::new().run_statements(r#"
-        public class Point() {}
-        let point:Point = new Point();
+    let output = Payjar::new().run_statements(&format!(r#"{BOX}
+        let point:Box<Int> = new Box<Int>(1);
         println(typeOf(point));
         println(typeOf([]));
         println(typeOf([1, 2]));
-    "#).unwrap();
-    assert_eq!(output.stdout, "Point\nArray\nArray\n");
+    "#)).unwrap();
+    assert_eq!(output.stdout, "Box\nArray\nArray\n");
 }
