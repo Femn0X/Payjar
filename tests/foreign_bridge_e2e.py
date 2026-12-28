@@ -104,6 +104,24 @@ public class main(@self) {
         self.assertIn("example.txt", lines)
         self.assertTrue(any("set_mode" in line for line in lines), lines)
 
+
+    def test_python_special_methods(self):
+        lines = self.output("""
+import decimal;
+public class main(@self) {
+    let a: Any = decimal.Decimal("1.25");
+    let b: Any = decimal.Decimal("2.50");
+    println(a + b);
+    println(str(a));
+    println(repr(a));
+    println(a < b);
+}
+""")
+        self.assertIn("3.75", lines)
+        self.assertIn("1.25", lines)
+        self.assertTrue(any("Decimal('1.25')" in line for line in lines), lines)
+        self.assertIn("1", lines)
+
     def test_node_remote_arrays_and_iteration(self):
         lines = self.output("""
 import lodash as ld;
