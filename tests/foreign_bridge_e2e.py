@@ -77,7 +77,7 @@ public class main(@self) {
     pygame.quit();
 }
 """)
-        for value in ("64", "7", "10", "1", "caught foreign exception"):
+        for value in ("64", "7", "10", "true", "caught foreign exception"):
             self.assertIn(value, lines)
 
     def test_explicit_python_runtime_nested_modules(self):
@@ -120,7 +120,7 @@ public class main(@self) {
         self.assertIn("3.75", lines)
         self.assertIn("1.25", lines)
         self.assertTrue(any("Decimal('1.25')" in line for line in lines), lines)
-        self.assertIn("1", lines)
+        self.assertIn("true", lines)
 
     def test_node_remote_arrays_and_iteration(self):
         lines = self.output("""
