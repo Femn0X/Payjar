@@ -18,7 +18,8 @@ pub fn eval_builtin_or_func(
         // Python-inspired dir(): list visible names, or fields/methods of an object.
         "dir" => visible_names(env, args),
         "hostCall" => crate::payjar::sdk::host_call(args),
-        "toStr"   => { need!(args,1); Value::Str(args[0].to_string_repr()) }
+        "toStr" | "str" => { need!(args,1); Value::Str(args[0].to_string_repr()) }
+        "repr" => { need!(args,1); match &args[0] { #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))] Value::Foreign(r) => Value::Str(r.repr()), Value::Str(s) => Value::Str(format!("{:?}", s)), _ => Value::Str(args[0].to_string_repr()) } }
         "toInt"   => { need!(args,1); match &args[0]{ Value::Str(s)=>Value::Int(s.trim().parse().unwrap_or(0)), v=>Value::Int(v.as_int()) } }
         "toFloat" => { need!(args,1); Value::Float(args[0].as_float()) }
         "toComplex" => { need!(args,2); Value::Comp(Complex::new(args[0].as_float(), args[1].as_float())) }

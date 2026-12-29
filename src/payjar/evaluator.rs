@@ -195,15 +195,9 @@ fn eval_binary(env: &mut Env, node: &AstNode, self_obj: Option<Rc<RefCell<PJObje
     let op = node.str_val.as_deref().unwrap();
     #[cfg(all(feature = "foreign-runtime", not(target_family = "wasm")))]
     if matches!(lv, Value::Foreign(_)) || matches!(rv, Value::Foreign(_)) {
-        let equal = match (&lv, &rv) {
-            (Value::Foreign(a), Value::Foreign(b)) => a.same(b),
-            _ => false,
-        };
-        match op {
-            "==" => return Value::Int(if equal { 1 } else { 0 }),
-            "!=" => return Value::Int(if equal { 0 } else { 1 }),
-            _ => runtime_error(format!("Unsupported foreign object operator '{op}'")),
-        }
+        if let Value::Foreign(remote) = &lv { return remote.binary(op, &rv, false); }
+        if let Value::Foreign(remote) = &rv { return remote.binary(op, &lv, true); }
+        runtime_error(format!("Unsupported foreign object operator '{op}'"))
     }
     let is_comp = matches!(lv, Value::Comp(_)) || matches!(rv, Value::Comp(_));
     if op == "+" {
