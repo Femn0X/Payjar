@@ -98,5 +98,37 @@ public class main(@self) {
         self.assertEqual(proc.stdout.splitlines()[-8:], ["12", "6", "256", "7", "works", "works", "null", "caught"])
 
 
+class RustStdEnv(unittest.TestCase):
+    def test_import_without_foreign_rust_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config.toml").write_text("""
+[package]
+name = "rust_env_test"
+version = "0.1.0"
+language = "payjar"
+default-run = "main"
+
+[[bin]]
+name = "main"
+path = "main.pj"
+""", encoding="utf-8")
+            (root / "main.pj").write_text("""
+import "rust:std::env" as env;
+public class main(@self) {
+    env.set_var("PAYJAR_STD_ENV_TEST", "works");
+    println(env.var("PAYJAR_STD_ENV_TEST"));
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
+    env.remove_var("PAYJAR_STD_ENV_TEST");
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
+}
+""", encoding="utf-8")
+            self.assertFalse((root / "foreign" / "rust").exists())
+            proc = subprocess.run([str(BINARY), "run"], cwd=root, text=True,
+                                  capture_output=True, timeout=90)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.splitlines(), ["works", "works", "null"])
+
+
 if __name__ == "__main__":
     unittest.main()
