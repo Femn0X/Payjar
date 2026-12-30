@@ -134,6 +134,9 @@ class RustStdEnvModule:
     """Small, explicit std::env surface implemented without a compiled adapter."""
     def __init__(self):
         import os
+        def remove_var(key):
+            os.environ.pop(key, None)
+
         self._methods = {
             "var": lambda key: os.environ[key],
             "var_os": lambda key: os.environ.get(key),
@@ -142,7 +145,7 @@ class RustStdEnvModule:
             "home_dir": lambda: os.path.expanduser("~"),
             "vars": lambda: [list(item) for item in os.environ.items()],
             "set_var": lambda key, value: os.environ.__setitem__(key, value),
-            "remove_var": lambda key: os.environ.pop(key, None),
+            "remove_var": remove_var,
         }
 
     def __getattr__(self, name):
