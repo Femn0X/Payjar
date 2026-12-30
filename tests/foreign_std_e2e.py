@@ -78,18 +78,57 @@ import "c:std.math" as cm;
 import "c++:std.string" as cs;
 import "rust:std" as rs;
 import "go:std.string" as gs;
+import "rust:std::env" as env;
 public class main(@self) {
     println(toInt(cm.sqrt(144)));
     println(cs.indexOf("hello world", "world"));
     println(toInt(rs.pow(2, 8)));
     println(gs.byteLen("Grüße"));
+    env.set_var("PAYJAR_STD_ENV_TEST", "works");
+    println(env.var("PAYJAR_STD_ENV_TEST"));
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
+    env.remove_var("PAYJAR_STD_ENV_TEST");
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
+    try { env.var("PAYJAR_STD_ENV_MISSING"); } except(e) { println("missing-caught"); }
     try { cm.sqrt(-1); } except(e) { println("caught"); }
 }
 """, encoding="utf-8")
         proc = subprocess.run([str(BINARY), "run"], cwd=self.root, text=True,
                               capture_output=True, timeout=90)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.splitlines()[-5:], ["12", "6", "256", "7", "caught"])
+        self.assertEqual(proc.stdout.splitlines()[-9:], ["12", "6", "256", "7", "works", "works", "null", "missing-caught", "caught"])
+
+
+class RustStdEnv(unittest.TestCase):
+    def test_import_without_foreign_rust_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config.toml").write_text("""
+[package]
+name = "rust_env_test"
+version = "0.1.0"
+language = "payjar"
+default-run = "main"
+
+[[bin]]
+name = "main"
+path = "main.pj"
+""", encoding="utf-8")
+            (root / "main.pj").write_text("""
+import "rust:std::env" as env;
+public class main(@self) {
+    env.set_var("PAYJAR_STD_ENV_TEST", "works");
+    println(env.var("PAYJAR_STD_ENV_TEST"));
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
+    env.remove_var("PAYJAR_STD_ENV_TEST");
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
+}
+""", encoding="utf-8")
+            self.assertFalse((root / "foreign" / "rust").exists())
+            proc = subprocess.run([str(BINARY), "run"], cwd=root, text=True,
+                                  capture_output=True, timeout=90)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.splitlines(), ["works", "works", "null"])
 
 
 if __name__ == "__main__":

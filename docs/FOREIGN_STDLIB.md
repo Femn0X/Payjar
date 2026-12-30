@@ -61,7 +61,17 @@ indices if needed.
 
 The exact selectors std, std.math and std.string are reserved for these
 four adapters; other Rust imports retain the locked registry ABI and other
-C/C++/Go modules retain project-local JSON dispatch. A Rust registry package
+C/C++/Go modules retain project-local JSON dispatch.
+
+Rust also supports `import "rust:std::env" as env;` without running
+`foreign_std/build.py` or installing a crate. The worker exposes a deliberately
+small environment API: `var`, `var_os`, `current_dir`, `temp_dir`,
+`home_dir`, `vars`, `set_var` and `remove_var`. `var` raises a catchable
+foreign runtime error when the key is absent; `var_os` returns null.
+`home_dir` returns null when no home directory can be determined. Environment
+changes are confined to the worker process and do not modify the parent Payjar
+process. This is a compatibility bridge, not a complete implementation of
+Rust's `std::env` types or platform-specific `OsString` behavior. A Rust registry package
 named std remains accessible through registry:std. No raw pointers are
 exposed to Payjar, and all data buffers are borrowed only during a call.
 As with other native bridges, the shared libraries run trusted code with
