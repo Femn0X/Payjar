@@ -78,18 +78,24 @@ import "c:std.math" as cm;
 import "c++:std.string" as cs;
 import "rust:std" as rs;
 import "go:std.string" as gs;
+import "rust:std::env" as env;
 public class main(@self) {
     println(toInt(cm.sqrt(144)));
     println(cs.indexOf("hello world", "world"));
     println(toInt(rs.pow(2, 8)));
     println(gs.byteLen("Grüße"));
+    env.set_var("PAYJAR_STD_ENV_TEST", "works");
+    println(env.var("PAYJAR_STD_ENV_TEST"));
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
+    env.remove_var("PAYJAR_STD_ENV_TEST");
+    println(env.var_os("PAYJAR_STD_ENV_TEST"));
     try { cm.sqrt(-1); } except(e) { println("caught"); }
 }
 """, encoding="utf-8")
         proc = subprocess.run([str(BINARY), "run"], cwd=self.root, text=True,
                               capture_output=True, timeout=90)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.splitlines()[-5:], ["12", "6", "256", "7", "caught"])
+        self.assertEqual(proc.stdout.splitlines()[-8:], ["12", "6", "256", "7", "works", "works", "null", "caught"])
 
 
 if __name__ == "__main__":
