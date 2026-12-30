@@ -417,7 +417,7 @@ impl BridgeManager {
             || root.parent().is_some_and(Path::is_symlink)) {
             return Err("Unsafe foreign runtime directory".into());
         }
-        if local_runtime && !root.is_dir() {
+        if local_runtime && !root.is_dir() && !(selector == Some("rust") && name == "std.env") {
             return Err(format!("{base}: missing project runtime directory foreign/{language}"));
         }
         if !stdlib && !environment_python && !root.is_dir() {
