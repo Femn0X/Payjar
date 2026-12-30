@@ -130,6 +130,31 @@ class NativeModule:
     def __str__(self):
         return "<native ABI module>" if local_native else "<native Rust module>"
 
+class RustStdEnvModule:
+    """Small, explicit std::env surface implemented without a compiled adapter."""
+    def __init__(self):
+        import os
+        self._methods = {
+            "var": lambda key: os.environ[key],
+            "var_os": lambda key: os.environ.get(key),
+            "args": lambda: list(sys.argv[1:]),
+            "current_dir": lambda: os.getcwd(),
+            "temp_dir": lambda: __import__("tempfile").gettempdir(),
+            "home_dir": lambda: os.path.expanduser("~"),
+            "vars": lambda: [list(item) for item in os.environ.items()],
+            "set_var": lambda key, value: os.environ.__setitem__(key, value),
+            "remove_var": lambda key: os.environ.pop(key, None),
+        }
+
+    def __getattr__(self, name):
+        if name not in self._methods:
+            raise AttributeError(f"unknown std::env function: {name}")
+        return self._methods[name]
+
+    def __str__(self):
+        return "<Rust std::env module>"
+
+
 class NativeStdModule:
     """Curated typed ABI, separate from arbitrary JSON-dispatch libraries."""
     def __init__(self, name):
@@ -218,7 +243,10 @@ def execute(q):
             is_std = q.get("native_std", False)
             key = (name, is_std)
             if key not in native_modules:
-                native_modules[key] = NativeStdModule(name) if is_std else NativeModule(name)
+                if is_std and name == "std.env":
+                    native_modules[key] = RustStdEnvModule()
+                else:
+                    native_modules[key] = NativeStdModule(name) if is_std else NativeModule(name)
             return encode(native_modules[key])
         if q.get("stdlib") and name.split(".")[0] not in sys.stdlib_module_names:
             raise ModuleNotFoundError(f"{name}: install with pjpm add first")
