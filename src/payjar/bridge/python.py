@@ -137,7 +137,6 @@ class RustStdEnvModule:
         self._methods = {
             "var": lambda key: os.environ[key],
             "var_os": lambda key: os.environ.get(key),
-            "args": lambda: list(sys.argv[1:]),
             "current_dir": lambda: os.getcwd(),
             "temp_dir": lambda: __import__("tempfile").gettempdir(),
             "home_dir": lambda: os.path.expanduser("~"),
