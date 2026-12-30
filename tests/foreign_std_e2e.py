@@ -89,13 +89,14 @@ public class main(@self) {
     println(env.var_os("PAYJAR_STD_ENV_TEST"));
     env.remove_var("PAYJAR_STD_ENV_TEST");
     println(env.var_os("PAYJAR_STD_ENV_TEST"));
+    try { env.var("PAYJAR_STD_ENV_MISSING"); } except(e) { println("missing-caught"); }
     try { cm.sqrt(-1); } except(e) { println("caught"); }
 }
 """, encoding="utf-8")
         proc = subprocess.run([str(BINARY), "run"], cwd=self.root, text=True,
                               capture_output=True, timeout=90)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(proc.stdout.splitlines()[-8:], ["12", "6", "256", "7", "works", "works", "null", "caught"])
+        self.assertEqual(proc.stdout.splitlines()[-9:], ["12", "6", "256", "7", "works", "works", "null", "missing-caught", "caught"])
 
 
 class RustStdEnv(unittest.TestCase):
