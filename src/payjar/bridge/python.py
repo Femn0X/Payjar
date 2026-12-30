@@ -134,6 +134,10 @@ class RustStdEnvModule:
     """Small, explicit std::env surface implemented without a compiled adapter."""
     def __init__(self):
         import os
+        def home_dir():
+            path = os.path.expanduser("~")
+            return path if path != "~" else None
+
         def remove_var(key):
             os.environ.pop(key, None)
 
@@ -142,7 +146,7 @@ class RustStdEnvModule:
             "var_os": lambda key: os.environ.get(key),
             "current_dir": lambda: os.getcwd(),
             "temp_dir": lambda: __import__("tempfile").gettempdir(),
-            "home_dir": lambda: os.path.expanduser("~"),
+            "home_dir": home_dir,
             "vars": lambda: [list(item) for item in os.environ.items()],
             "set_var": lambda key, value: os.environ.__setitem__(key, value),
             "remove_var": remove_var,
