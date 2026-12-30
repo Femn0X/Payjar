@@ -297,13 +297,18 @@ impl BridgeManager {
             Some((other, _)) => return Err(format!("Unknown runtime selector {other}")),
             None => (None, name),
         };
+        // Rust paths use `::`; normalize them to the bridge's dotted module
+        // representation while retaining the language-qualified import syntax.
+        let name = if selector == Some("rust") { name.replace("::", ".") } else { name.to_string() };
         if !name.split('.').all(|segment| !segment.is_empty()
             && segment.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))) {
             return Err("Invalid foreign package alias".into());
         }
-        // Explicit standard-library selectors use project-built adapters, not PJPM.
-        let native_std = matches!(selector, Some("c" | "cpp" | "rust" | "go"))
-            && matches!(name, "std" | "std.math" | "std.string");
+        // Curated native standard-library imports are local and never trigger PJPM.
+        // std.env is implemented by the worker and does not need a compiled adapter.
+        let native_std = (matches!(selector, Some("c" | "cpp" | "rust" | "go"))
+            && matches!(name.as_str(), "std" | "std.math" | "std.string"))
+            || (selector == Some("rust") && name == "std.env");
         let local_runtime = native_std || matches!(selector, Some("ruby" | "php" | "c" | "cpp" | "go" | "java"));
         let path = project.join(".pjpm/foreign.json");
         if !local_runtime && (path.is_symlink() || path.parent().is_some_and(Path::is_symlink)) { return Err("Unsafe foreign metadata path".into()); }
