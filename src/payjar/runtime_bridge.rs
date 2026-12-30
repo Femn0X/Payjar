@@ -420,7 +420,8 @@ impl BridgeManager {
         if local_runtime && !root.is_dir() && !(selector == Some("rust") && name == "std.env") {
             return Err(format!("{base}: missing project runtime directory foreign/{language}"));
         }
-        if !stdlib && !environment_python && !root.is_dir() {
+        if !stdlib && !environment_python && !root.is_dir()
+            && !(selector == Some("rust") && name == "std.env") {
             return Err(format!("{base}: missing runtime package cache; run pjpm install"));
         }
         let key = format!("{}:{}:{}", root.display(), language, environment_python);
