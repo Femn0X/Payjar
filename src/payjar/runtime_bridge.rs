@@ -320,7 +320,7 @@ impl BridgeManager {
             return Err("Invalid foreign package metadata: expected an object".into());
         }
         let project = project.canonicalize().map_err(|e| e.to_string())?;
-        let (base, suffix) = name.split_once('.').unwrap_or((name, ""));
+        let (base, suffix) = name.split_once('.').unwrap_or((name.as_str(), ""));
         let mut registry_root = None;
         let mut registry_record = None;
         let lock_path = project.join("pjpm.lock");
